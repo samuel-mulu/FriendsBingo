@@ -28,6 +28,7 @@ import { RequestOtpDto } from './dto/request-otp.dto';
 import { ResetPasswordDto } from './dto/reset-password.dto';
 import { SetPasswordDto } from './dto/set-password.dto';
 import {
+  TelegramCompleteContactDto,
   TelegramCompleteDto,
   TelegramLinkDto,
   TelegramRequestOtpDto,
@@ -715,10 +716,9 @@ export class AuthService {
 
     if (dto.refreshToken?.trim()) {
       try {
-        const { tokenId } =
-          await this.refreshTokenService.validateRefreshToken(
-            dto.refreshToken.trim(),
-          );
+        const { tokenId } = await this.refreshTokenService.validateRefreshToken(
+          dto.refreshToken.trim(),
+        );
         await this.refreshTokenService.revokeAllUserRefreshTokens(
           user.id,
           tokenId,
@@ -856,10 +856,9 @@ export class AuthService {
 
     if (dto.refreshToken?.trim()) {
       try {
-        const { tokenId } =
-          await this.refreshTokenService.validateRefreshToken(
-            dto.refreshToken.trim(),
-          );
+        const { tokenId } = await this.refreshTokenService.validateRefreshToken(
+          dto.refreshToken.trim(),
+        );
         await this.refreshTokenService.revokeAllUserRefreshTokens(
           user.id,
           tokenId,
@@ -879,11 +878,15 @@ export class AuthService {
   async telegramStart(dto: TelegramStartDto) {
     let identity: import('./telegram-auth.service').VerifiedTelegramIdentity;
     if (dto.initData && dto.initData.trim().length > 0) {
-      identity = this.telegramAuthService.verifyTelegramInitData(dto.initData.trim());
+      identity = this.telegramAuthService.verifyTelegramInitData(
+        dto.initData.trim(),
+      );
     } else if (dto.telegram) {
       identity = this.telegramAuthService.verifyTelegramPayload(dto.telegram);
     } else {
-      throw new BadRequestException('Either initData or telegram payload must be provided');
+      throw new BadRequestException(
+        'Either initData or telegram payload must be provided',
+      );
     }
 
     const existing = await this.prisma.user.findUnique({
@@ -932,16 +935,88 @@ export class AuthService {
     return this.otpService.requestTelegramLinkOtp(phoneNumber, requestIp);
   }
 
+  /** Mobile app path: phone ownership proven by an SMS code. */
   async telegramComplete(dto: TelegramCompleteDto) {
     const challenge = await this.telegramAuthService.getValidChallenge(
       dto.ticket,
     );
     const phoneNumber = this.normalizePhoneNumber(dto.phoneNumber);
+    // Conflicts first: a rejected link must not burn the user's OTP.
+    const existingByPhone = await this.assertTelegramLinkAllowed(
+      challenge.telegramId,
+      phoneNumber,
+    );
     await this.otpService.verifyTelegramLinkOtp(phoneNumber, dto.otp);
+    return this.linkOrCreateTelegramUser(
+      challenge,
+      phoneNumber,
+      existingByPhone,
+      dto,
+    );
+  }
 
-    const deviceId = dto.deviceId?.trim() || null;
-    const deviceMeta = this.extractDeviceMeta(dto);
+  /**
+   * Mini App path: the user shared their Telegram contact. The phone is the Telegram
+   * account's own number (verified by Telegram), so no OTP is needed.
+   * - `contactResponse`: the signed `WebApp.requestContact()` response (verified here);
+   * - without it (older clients): the phone the bot received in the chat, if any yet.
+   */
+  async telegramCompleteWithContact(dto: TelegramCompleteContactDto) {
+    const challenge = await this.telegramAuthService.getValidChallenge(
+      dto.ticket,
+    );
 
+    let sharedPhone: string;
+    if (dto.contactResponse?.trim()) {
+      const contact = this.telegramAuthService.verifyTelegramContactResponse(
+        dto.contactResponse,
+      );
+      if (contact.telegramId !== challenge.telegramId) {
+        throw new UnauthorizedException(
+          'Share the phone number of your own Telegram account',
+        );
+      }
+      sharedPhone = contact.phoneNumber;
+    } else if (challenge.verifiedPhone) {
+      sharedPhone = challenge.verifiedPhone;
+    } else {
+      return { status: 'pending' as const };
+    }
+
+    const phoneNumber = this.normalizeTelegramContactPhone(sharedPhone);
+    const existingByPhone = await this.assertTelegramLinkAllowed(
+      challenge.telegramId,
+      phoneNumber,
+    );
+    return this.linkOrCreateTelegramUser(
+      challenge,
+      phoneNumber,
+      existingByPhone,
+      dto,
+    );
+  }
+
+  /** Telegram contact phones are accepted for Ethio Telecom mobiles only (2519…). */
+  normalizeTelegramContactPhone(rawPhone: string): string {
+    const phoneNumber = this.normalizePhoneNumber(rawPhone);
+    if (!/^2519\d{8}$/.test(phoneNumber)) {
+      throw new BadRequestException({
+        message:
+          'Only Ethio Telecom numbers (09…) can be used. Your Telegram account uses a different number.',
+        code: 'PHONE_NOT_SUPPORTED',
+      });
+    }
+    return phoneNumber;
+  }
+
+  /**
+   * Every reason the link can't happen, checked before anything is consumed.
+   * Returns the account that already owns the phone (to link onto), if any.
+   */
+  private async assertTelegramLinkAllowed(
+    telegramId: string,
+    phoneNumber: string,
+  ) {
     const existingByPhone = await this.findUserByPhone(
       phoneNumber,
       loginUserSelect,
@@ -951,41 +1026,68 @@ export class AuthService {
       if (existingByPhone.status === UserStatus.BLOCKED) {
         throwUserBlocked(existingByPhone.blockReason);
       }
-
       if (
         existingByPhone.telegramId &&
-        existingByPhone.telegramId !== challenge.telegramId
+        existingByPhone.telegramId !== telegramId
       ) {
         throw new ConflictException(
           'This phone is already linked to a different Telegram account',
         );
       }
+    }
 
-      const otherOwner = await this.prisma.user.findFirst({
-        where: {
-          telegramId: challenge.telegramId,
-          id: { not: existingByPhone.id },
-        },
-        select: { id: true },
+    const otherOwner = await this.prisma.user.findFirst({
+      where: {
+        telegramId,
+        ...(existingByPhone ? { id: { not: existingByPhone.id } } : {}),
+      },
+      select: { id: true },
+    });
+    if (otherOwner) {
+      throw new ConflictException(
+        'This Telegram account is already linked to another user',
+      );
+    }
+
+    return existingByPhone;
+  }
+
+  /**
+   * Link the Telegram account to the account that owns the phone, or create a new
+   * account. The single-use ticket is consumed in the same transaction as the write.
+   */
+  private async linkOrCreateTelegramUser(
+    challenge: {
+      id: string;
+      telegramId: string;
+      telegramUsername: string | null;
+      firstName: string | null;
+      lastName: string | null;
+    },
+    phoneNumber: string,
+    existingByPhone: Awaited<
+      ReturnType<AuthService['assertTelegramLinkAllowed']>
+    >,
+    dto: { deviceId?: string } & Parameters<
+      AuthService['extractDeviceMeta']
+    >[0],
+  ) {
+    const deviceId = dto.deviceId?.trim() || null;
+    const deviceMeta = this.extractDeviceMeta(dto);
+
+    if (existingByPhone) {
+      const linkedUser = await this.prisma.$transaction(async (tx) => {
+        await this.telegramAuthService.consumeChallenge(challenge.id, tx);
+        return tx.user.update({
+          where: { id: existingByPhone.id },
+          data: {
+            telegramId: challenge.telegramId,
+            telegramUsername: challenge.telegramUsername,
+            telegramFirstName: challenge.firstName,
+          },
+          select: loginUserSelect,
+        });
       });
-
-      if (otherOwner) {
-        throw new ConflictException(
-          'This Telegram account is already linked to another user',
-        );
-      }
-
-      const linkedUser = await this.prisma.user.update({
-        where: { id: existingByPhone.id },
-        data: {
-          telegramId: challenge.telegramId,
-          telegramUsername: challenge.telegramUsername,
-          telegramFirstName: challenge.firstName,
-        },
-        select: loginUserSelect,
-      });
-
-      await this.telegramAuthService.consumeChallenge(challenge.id);
 
       const authenticatedUser = await this.applyWelcomeBonusIfEligible(
         linkedUser,
@@ -1008,16 +1110,6 @@ export class AuthService {
       };
     }
 
-    const otherOwner = await this.prisma.user.findUnique({
-      where: { telegramId: challenge.telegramId },
-      select: { id: true },
-    });
-    if (otherOwner) {
-      throw new ConflictException(
-        'This Telegram account is already linked to another user',
-      );
-    }
-
     const fullName = this.telegramAuthService.buildFullName(
       challenge.firstName,
       challenge.lastName,
@@ -1029,6 +1121,8 @@ export class AuthService {
         welcomeBonusCartelasAwarded,
         welcomeBonusDeniedReason,
       } = await this.prisma.$transaction(async (tx) => {
+        await this.telegramAuthService.consumeChallenge(challenge.id, tx);
+
         const user = await tx.user.create({
           data: {
             fullName,
@@ -1080,8 +1174,6 @@ export class AuthService {
           welcomeBonusDeniedReason: bonusAmount > 0 ? null : deniedReason,
         };
       });
-
-      await this.telegramAuthService.consumeChallenge(challenge.id);
 
       const { accessToken, refreshToken } = await this.createTokenPair(
         createdUser,

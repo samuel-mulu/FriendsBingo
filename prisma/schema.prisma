@@ -255,6 +255,10 @@ model TelegramAuthChallenge {
   ticketHash       String    @unique
   expiresAt        DateTime
   consumedAt       DateTime?
+  /// Phone the user shared to the bot via Telegram's contact button (Telegram-verified,
+  /// normalized 2519…). Fallback for clients that can't return a signed contact.
+  verifiedPhone    String?
+  phoneVerifiedAt  DateTime?
   createdAt        DateTime  @default(now())
 
   @@index([telegramId, consumedAt, createdAt])

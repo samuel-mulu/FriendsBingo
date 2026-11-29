@@ -6,11 +6,20 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'crypto';
+import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import type { TelegramAuthPayloadDto } from './dto/telegram-auth.dto';
 
 const TELEGRAM_AUTH_MAX_AGE_SECONDS = 86400; // 24h
 const TICKET_TTL_MINUTES = 15;
+/** A shared contact is used immediately; reject old (replayed) responses. */
+const CONTACT_RESPONSE_MAX_AGE_SECONDS = 600;
+
+export type VerifiedTelegramContact = {
+  telegramId: string;
+  /** Raw number as Telegram reports it (e.g. "251912345678" or "+251…"). */
+  phoneNumber: string;
+};
 
 export type VerifiedTelegramIdentity = {
   telegramId: string;
@@ -100,74 +109,123 @@ export class TelegramAuthService {
     };
   }
 
-  verifyTelegramInitData(initData: string): VerifiedTelegramIdentity {
+  /**
+   * Verify a string signed by Telegram for this bot's Mini App (initData, or the
+   * `response` of `WebApp.requestContact`): HMAC-SHA256 with key
+   * HMAC_SHA256("WebAppData", botToken) over the sorted `key=value` lines.
+   */
+  private verifySignedWebAppData(
+    raw: string,
+    maxAgeSeconds: number,
+  ): URLSearchParams {
     const botToken = this.getBotToken();
-    const params = new URLSearchParams(initData.trim());
+    const params = new URLSearchParams(raw.trim());
     const hash = params.get('hash');
-
     if (!hash) {
-      throw new UnauthorizedException('Missing hash in Telegram initData');
+      throw new UnauthorizedException('Missing hash in Telegram data');
     }
 
-    const authDateStr = params.get('auth_date');
-    if (!authDateStr) {
-      throw new UnauthorizedException('Missing auth_date in Telegram initData');
-    }
-
-    const authDate = Number(authDateStr);
+    const authDate = Number(params.get('auth_date'));
     const nowSeconds = Math.floor(Date.now() / 1000);
-    if (Number.isNaN(authDate) || nowSeconds - authDate > TELEGRAM_AUTH_MAX_AGE_SECONDS) {
+    if (
+      !Number.isFinite(authDate) ||
+      authDate <= 0 ||
+      nowSeconds - authDate > maxAgeSeconds
+    ) {
       throw new UnauthorizedException('Telegram login expired. Try again.');
     }
 
-    // Build data-check-string from all key=value pairs except hash, sorted alphabetically
     const pairs: string[] = [];
     params.forEach((value, key) => {
-      if (key !== 'hash') {
-        pairs.push(`${key}=${value}`);
-      }
+      if (key !== 'hash') pairs.push(`${key}=${value}`);
     });
     pairs.sort();
-    const dataCheckString = pairs.join('\n');
 
-    // Telegram Mini App secret key = HMAC_SHA256("WebAppData", botToken)
-    const secretKey = createHmac('sha256', 'WebAppData').update(botToken).digest();
+    const secretKey = createHmac('sha256', 'WebAppData')
+      .update(botToken)
+      .digest();
     const computedHash = createHmac('sha256', secretKey)
-      .update(dataCheckString)
+      .update(pairs.join('\n'))
       .digest('hex');
-
     const provided = Buffer.from(hash, 'utf8');
     const expected = Buffer.from(computedHash, 'utf8');
-
     if (
       provided.length !== expected.length ||
       !timingSafeEqual(provided, expected)
     ) {
-      throw new UnauthorizedException('Invalid Telegram initData signature');
+      throw new UnauthorizedException('Invalid Telegram data signature');
     }
+    return params;
+  }
 
+  verifyTelegramInitData(initData: string): VerifiedTelegramIdentity {
+    const params = this.verifySignedWebAppData(
+      initData,
+      TELEGRAM_AUTH_MAX_AGE_SECONDS,
+    );
     const userRaw = params.get('user');
     if (!userRaw) {
       throw new BadRequestException('Missing user field in Telegram initData');
     }
 
+    let user: {
+      id?: number | string;
+      username?: string;
+      first_name?: string;
+      last_name?: string;
+      photo_url?: string;
+    };
     try {
-      const user = JSON.parse(userRaw);
-      if (!user.id) {
-        throw new BadRequestException('Invalid user ID in Telegram initData');
-      }
-
-      return {
-        telegramId: String(user.id),
-        telegramUsername: user.username?.trim() || null,
-        firstName: user.first_name?.trim() || null,
-        lastName: user.last_name?.trim() || null,
-        photoUrl: user.photo_url?.trim() || null,
-      };
-    } catch (err: unknown) {
-      if (err instanceof BadRequestException) throw err;
-      throw new BadRequestException('Failed to parse user data from Telegram initData');
+      user = JSON.parse(userRaw) as typeof user;
+    } catch {
+      throw new BadRequestException(
+        'Failed to parse user data from Telegram initData',
+      );
     }
+    if (!user.id) {
+      throw new BadRequestException('Invalid user ID in Telegram initData');
+    }
+
+    return {
+      telegramId: String(user.id),
+      telegramUsername: user.username?.trim() || null,
+      firstName: user.first_name?.trim() || null,
+      lastName: user.last_name?.trim() || null,
+      photoUrl: user.photo_url?.trim() || null,
+    };
+  }
+
+  /**
+   * Verify the signed `response` of `Telegram.WebApp.requestContact()`: the phone is
+   * the Telegram account's own number, verified by Telegram — no OTP needed.
+   */
+  verifyTelegramContactResponse(response: string): VerifiedTelegramContact {
+    const params = this.verifySignedWebAppData(
+      response,
+      CONTACT_RESPONSE_MAX_AGE_SECONDS,
+    );
+    const contactRaw = params.get('contact');
+    if (!contactRaw) {
+      throw new BadRequestException('Missing contact in Telegram response');
+    }
+
+    let contact: { user_id?: number | string; phone_number?: string };
+    try {
+      contact = JSON.parse(contactRaw) as typeof contact;
+    } catch {
+      throw new BadRequestException(
+        'Failed to parse the shared Telegram contact',
+      );
+    }
+    if (!contact.user_id || !contact.phone_number) {
+      throw new BadRequestException(
+        'The shared Telegram contact is incomplete',
+      );
+    }
+    return {
+      telegramId: String(contact.user_id),
+      phoneNumber: String(contact.phone_number),
+    };
   }
 
   async createChallenge(
@@ -208,11 +266,39 @@ export class TelegramAuthService {
     return challenge;
   }
 
-  async consumeChallenge(challengeId: string): Promise<void> {
-    await this.prisma.telegramAuthChallenge.update({
-      where: { id: challengeId },
+  /**
+   * Single-use ticket: consumed only if still unconsumed, so two concurrent completes
+   * can't both pass. Pass the transaction client to consume atomically with the link.
+   */
+  async consumeChallenge(
+    challengeId: string,
+    client: Pick<Prisma.TransactionClient, 'telegramAuthChallenge'> = this
+      .prisma,
+  ): Promise<void> {
+    const { count } = await client.telegramAuthChallenge.updateMany({
+      where: { id: challengeId, consumedAt: null },
       data: { consumedAt: new Date() },
     });
+    if (count !== 1) {
+      throw new UnauthorizedException(
+        'This Telegram session was already used. Try again.',
+      );
+    }
+  }
+
+  /**
+   * Bot fallback: the user shared their own contact in the bot chat (Telegram always
+   * delivers it there). Attach the Telegram-verified phone to their open challenges.
+   */
+  async recordVerifiedContact(
+    telegramId: string,
+    phoneNumber: string,
+  ): Promise<number> {
+    const { count } = await this.prisma.telegramAuthChallenge.updateMany({
+      where: { telegramId, consumedAt: null, expiresAt: { gt: new Date() } },
+      data: { verifiedPhone: phoneNumber, phoneVerifiedAt: new Date() },
+    });
+    return count;
   }
 
   buildFullName(firstName: string | null, lastName: string | null): string {
