@@ -29,6 +29,7 @@ import { ResetPasswordDto } from './dto/reset-password.dto';
 import { LogoutOtherSessionsDto } from './dto/session.dto';
 import { SetPasswordDto } from './dto/set-password.dto';
 import {
+  TelegramCompleteContactDto,
   TelegramCompleteDto,
   TelegramLinkDto,
   TelegramRequestOtpDto,
@@ -233,6 +234,19 @@ export class AuthController {
     return this.authService.telegramComplete(dto);
   }
 
+  @Post('telegram/complete-contact')
+  @HttpCode(HttpStatus.OK)
+  @Throttle({ auth: { limit: 60, ttl: 60_000 } })
+  @ApiOperation({
+    summary:
+      'Complete Telegram auth from the Mini App with the shared Telegram contact (no OTP)',
+    description:
+      'Returns tokens, or { status: "pending" } while the contact shared in the bot chat has not arrived yet.',
+  })
+  telegramCompleteWithContact(@Body() dto: TelegramCompleteContactDto) {
+    return this.authService.telegramCompleteWithContact(dto);
+  }
+
   @Post('telegram/link')
   @HttpCode(HttpStatus.OK)
   @UseGuards(JwtAuthGuard)
@@ -276,7 +290,10 @@ export class AuthController {
   @ApiOperation({
     summary: 'Telegram Login Widget callback → app deep link handoff page',
   })
-  telegramCallback(@Query() query: Record<string, string>, @Res() res: Response) {
+  telegramCallback(
+    @Query() query: Record<string, string>,
+    @Res() res: Response,
+  ) {
     const params = new URLSearchParams();
     for (const [key, value] of Object.entries(query)) {
       if (typeof value === 'string' && value.length > 0) {

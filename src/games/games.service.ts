@@ -209,6 +209,15 @@ type CachedOperationsSnapshot = {
   __winnerOwnershipByCartelaId?: Record<string, string>;
 };
 
+/** Session states in which decided chain rounds' winners may be read. */
+const CHAIN_ROUND_WINNERS_READABLE_STATUSES: ReadonlySet<GameStatus> = new Set([
+  GameStatus.PLAYING,
+  GameStatus.CHECKING,
+  GameStatus.WINNER_WINDOW,
+  GameStatus.FINISHED,
+  GameStatus.NO_WINNER,
+]);
+
 @Injectable()
 export class GamesService {
   private readonly winnerResultsCache = new Map<
@@ -5517,12 +5526,12 @@ export class GamesService {
       );
     }
 
-    if (
-      session.status !== GameStatus.FINISHED &&
-      session.status !== GameStatus.NO_WINNER
-    ) {
+    // Only finalized rounds are returned (one GameSessionRoundResult row per decided
+    // round), so the history is safe to read while later rounds are still played —
+    // players can review earlier rounds' winning cartelas mid-chain, like mobile.
+    if (!CHAIN_ROUND_WINNERS_READABLE_STATUSES.has(session.status)) {
       throw new BadRequestException(
-        'Round winners history is available only after the Chain Game finishes',
+        'Round winners history is available once a Chain Game round has been decided',
       );
     }
 

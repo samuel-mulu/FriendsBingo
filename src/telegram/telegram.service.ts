@@ -23,6 +23,13 @@ import {
 
 export type TelegramBotMode = 'polling' | 'webhook' | 'disabled';
 
+/** A contact the sender shared about themselves (contact.user_id === from.id). */
+export type SharedTelegramContact = {
+  telegramId: string;
+  /** As Telegram reports it, e.g. "251912345678" or "+251912345678". */
+  phoneNumber: string;
+};
+
 @Injectable()
 export class TelegramService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(TelegramService.name);
@@ -33,6 +40,10 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
   private miniappUrl: string | undefined;
   private readonly interactionListeners = new Set<
     (telegramId: string) => void | Promise<void>
+  >();
+  /** Receives Telegram-verified own contacts; resolves to how many sign-ins it completed. */
+  private readonly contactListeners = new Set<
+    (contact: SharedTelegramContact) => Promise<number>
   >();
 
   constructor(private readonly configService: ConfigService) {}
@@ -83,7 +94,30 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
       await handlePlayCommand(ctx, miniappUrl);
     });
 
-    // 3. Fallback message handler:
+    // 3. Shared contact (Mini App "Share my Telegram number"): Telegram delivers the
+    // contact to this chat. Only the sender's own number counts — Telegram verified it.
+    this.bot.on('message:contact', async (ctx) => {
+      const contact = ctx.message.contact;
+      const fromId = ctx.from?.id;
+      if (!fromId || contact.user_id !== fromId) {
+        await ctx.reply(
+          'Please share your own phone number using the button in the Friends Bingo app.',
+        );
+        return;
+      }
+      const recorded = await this.emitContactShared({
+        telegramId: String(fromId),
+        phoneNumber: contact.phone_number,
+      });
+      await ctx.reply(
+        recorded > 0
+          ? 'Thanks! Your number was received. Return to Friends Bingo to finish signing in.'
+          : 'Thanks! Open Friends Bingo to continue.',
+        { reply_markup: { remove_keyboard: true } },
+      );
+    });
+
+    // 4. Fallback message handler:
     // Guides any user text or message back to opening the Friends Bingo Mini App.
     this.bot.on('message', async (ctx) => {
       await handleStartCommand(ctx, miniappUrl);
@@ -151,6 +185,30 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
           }
         : {}),
     });
+  }
+
+  /** Subscribe to Telegram-verified contacts users share with the bot. */
+  onContactShared(
+    listener: (contact: SharedTelegramContact) => Promise<number>,
+  ): () => void {
+    this.contactListeners.add(listener);
+    return () => this.contactListeners.delete(listener);
+  }
+
+  private async emitContactShared(
+    contact: SharedTelegramContact,
+  ): Promise<number> {
+    let recorded = 0;
+    for (const listener of this.contactListeners) {
+      try {
+        recorded += await listener(contact);
+      } catch (err) {
+        this.logger.warn(
+          `Shared contact listener failed for ${contact.telegramId}: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+    return recorded;
   }
 
   onUserInteraction(

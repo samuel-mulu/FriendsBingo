@@ -108,6 +108,32 @@ export class TelegramCompleteDto extends DeviceMetaDto {
   deviceId?: string;
 }
 
+/**
+ * Mini App: finish Telegram sign-up by sharing the account's own phone number.
+ * `contactResponse` is the raw signed `response` of `Telegram.WebApp.requestContact()`;
+ * without it the server uses the contact the bot received in the chat (if any yet).
+ */
+export class TelegramCompleteContactDto extends DeviceMetaDto {
+  @ApiProperty()
+  @IsString()
+  @IsNotEmpty()
+  ticket!: string;
+
+  @ApiPropertyOptional({
+    description: 'Signed response of WebApp.requestContact()',
+  })
+  @IsString()
+  @IsOptional()
+  @MaxLength(4096)
+  contactResponse?: string;
+
+  @ApiPropertyOptional()
+  @IsString()
+  @IsOptional()
+  @MaxLength(128)
+  deviceId?: string;
+}
+
 export class TelegramLinkDto {
   @ApiProperty({ type: TelegramAuthPayloadDto })
   @ValidateNested()

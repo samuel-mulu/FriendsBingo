@@ -5,6 +5,7 @@ import { ConfigService } from '@nestjs/config';
 import type { StringValue } from 'ms';
 import { PrismaModule } from '../prisma/prisma.module';
 import { SmsModule } from '../sms/sms.module';
+import { TelegramModule } from '../telegram/telegram.module';
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
 import { JwtAuthGuard } from './guards/jwt-auth.guard';
@@ -15,11 +16,13 @@ import { JwtStrategy } from './strategies/jwt.strategy';
 import { RefreshTokenCleanupService } from './refresh-token-cleanup.service';
 import { RefreshTokenService } from './refresh-token.service';
 import { TelegramAuthService } from './telegram-auth.service';
+import { TelegramContactLinkService } from './telegram-contact-link.service';
 
 @Module({
   imports: [
     PrismaModule,
     SmsModule,
+    TelegramModule,
     PassportModule.register({ defaultStrategy: 'jwt' }),
     JwtModule.registerAsync({
       inject: [ConfigService],
@@ -39,6 +42,7 @@ import { TelegramAuthService } from './telegram-auth.service';
     RefreshTokenService,
     RefreshTokenCleanupService,
     TelegramAuthService,
+    TelegramContactLinkService,
     JwtStrategy,
     JwtAuthGuard,
     OptionalJwtAuthGuard,

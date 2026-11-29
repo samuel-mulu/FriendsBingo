@@ -18,6 +18,7 @@
     "seed:timing": "node dist/seed/seed-timing.cli.js",
     "seed:cartelas": "node dist/cartelas/seed-cartelas.js",
     "seed:admins": "node dist/seed/seed-admins.cli.js",
+    "seed:demo-players": "tsx scripts/seed-demo-players.ts",
     "seed:production": "node dist/seed/production-seed.js",
     "seed:wipe-production-data": "node dist/seed/production-data-wipe.js",
     "lint": "eslint \"{src,apps,libs,test}/**/*.ts\" --fix",
