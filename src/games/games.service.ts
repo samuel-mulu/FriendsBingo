@@ -5298,32 +5298,83 @@ export class GamesService {
     return serializeGameSessionForPlayer(session);
   }
 
+  /** Evict cached `/winner-results` snapshots for a game session. */
+  invalidateWinnerResultsCache(sessionId: string): void {
+    const prefix = `${sessionId}:`;
+    for (const key of this.winnerResultsCache.keys()) {
+      if (key === sessionId || key.startsWith(prefix)) {
+        this.winnerResultsCache.delete(key);
+      }
+    }
+  }
+
+  private buildWinnerResultsCacheKey(
+    sessionId: string,
+    cacheState: {
+      status: GameStatus;
+      roundIndex: number;
+      roundPausedUntil: Date | null;
+      prizeFinalizedAt?: Date | null;
+      updatedAt: Date;
+      _count?: {
+        gameCartelas?: number;
+        bingoClaims?: number;
+        roundResults?: number;
+      };
+    } | null,
+  ): string {
+    if (!cacheState) {
+      return sessionId;
+    }
+    return [
+      sessionId,
+      cacheState.status,
+      cacheState.roundIndex,
+      cacheState.roundPausedUntil?.getTime() ?? 0,
+      cacheState.prizeFinalizedAt?.getTime() ?? 0,
+      cacheState.updatedAt.getTime(),
+      cacheState._count?.gameCartelas ?? 0,
+      cacheState._count?.bingoClaims ?? 0,
+      cacheState._count?.roundResults ?? 0,
+    ].join(':');
+  }
+
   async getSessionWinnerResults(sessionId: string, requestingUserId?: string) {
     const now = Date.now();
-    // Version the cache by the session's live state: a chain round advancing, a pause
-    // starting or the session finishing must never serve the previous phase's winners.
+    // Version the cache by live session state AND winner/claim counts: a co-winner
+    // joining an already-open WINNER_WINDOW updates gameCartela/bingoClaim without
+    // bumping GameSession.updatedAt, so counts prevent serving stale single-winner snapshots.
     const cacheState = await this.prisma.gameSession.findUnique({
       where: { id: sessionId },
       select: {
         status: true,
         roundIndex: true,
         roundPausedUntil: true,
+        prizeFinalizedAt: true,
         updatedAt: true,
+        _count: {
+          select: {
+            gameCartelas: {
+              where: {
+                isWinner: true,
+                status: GameCartelaStatus.WINNER,
+              },
+            },
+            bingoClaims: {
+              where: {
+                status: BingoClaimStatus.VALID,
+              },
+            },
+            roundResults: true,
+          },
+        },
       },
     });
     const isTerminal =
       cacheState?.status === GameStatus.FINISHED ||
       cacheState?.status === GameStatus.NO_WINNER ||
       cacheState?.status === GameStatus.CANCELLED;
-    const cacheKey = cacheState
-      ? [
-          sessionId,
-          cacheState.status,
-          cacheState.roundIndex,
-          cacheState.roundPausedUntil?.getTime() ?? 0,
-          cacheState.updatedAt.getTime(),
-        ].join(':')
-      : sessionId;
+    const cacheKey = this.buildWinnerResultsCacheKey(sessionId, cacheState);
     const cached = this.winnerResultsCache.get(cacheKey);
     let results: import('./session-winner-results.builder').SessionWinnerResult[];
 
