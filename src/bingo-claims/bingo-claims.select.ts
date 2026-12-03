@@ -73,6 +73,9 @@ export const bingoClaimSelect = Prisma.validator<Prisma.BingoClaimSelect>()({
       status: true,
       prizeAmount: true,
       roundIndex: true,
+      gameSlotId: true,
+      gameRuleId: true,
+      roundPrizeAmount: true,
       roundResults: {
         select: {
           roundIndex: true,
@@ -99,6 +102,11 @@ export const bingoClaimSelect = Prisma.validator<Prisma.BingoClaimSelect>()({
           name: true,
           category: true,
           roundCount: true,
+          gameRuleId: true,
+          fixedPrizeAmount: true,
+          roundPrizes: true,
+          roundGameRuleIds: true,
+          interRoundDelaySeconds: true,
           gameRule: {
             select: {
               id: true,

@@ -1209,6 +1209,18 @@ export class BingoClaimsService {
         );
       }
 
+      const isChainGame = this.chainRoundService.isChainSlot(
+        claim.gameSession.gameSlot,
+      );
+      const roundIndex = claim.gameSession.roundIndex ?? 1;
+      const payoutPool = isChainGame
+        ? this.chainRoundService.resolveActiveRoundPrize(claim.gameSession)
+        : claim.gameSession.prizeAmount;
+      const ledgerReferenceId = prizeLedgerReferenceId(claim.gameCartela.id, {
+        isChainGame,
+        roundIndex,
+      });
+
       const cartelaUpdateResult = await tx.gameCartela.updateMany({
         where: {
           id: claim.gameCartela.id,
@@ -1226,26 +1238,17 @@ export class BingoClaimsService {
         throw new ConflictException('Cartela could not be finalized as winner');
       }
 
-      const finishResult = await this.gameEngineService.finishGameWithWinner(
-        tx,
-        claim.gameSession.id,
-        claim.gameCartela.id,
-        checkedAt,
-      );
-
-      if (!finishResult.finished) {
-        throw new ConflictException('Game already finished');
-      }
-
       await this.walletService.creditWallet(
         tx,
         claim.userId,
-        claim.gameSession.prizeAmount,
+        payoutPool,
         {
           type: WalletTransactionType.PRIZE_WIN,
           referenceType: 'GAME_CARTELA',
-          referenceId: claim.gameCartela.id,
-          description: `Prize win for session ${claim.gameSession.playCode}`,
+          referenceId: ledgerReferenceId,
+          description: isChainGame
+            ? `Prize win for session ${claim.gameSession.playCode} round ${roundIndex}`
+            : `Prize win for session ${claim.gameSession.playCode}`,
         },
       );
 
@@ -1259,6 +1262,95 @@ export class BingoClaimsService {
         },
         select: bingoClaimSelect,
       });
+
+      if (isChainGame) {
+        await this.chainRoundService.recordRoundResult(tx, {
+          sessionId: claim.gameSession.id,
+          roundIndex,
+          gameRuleId:
+            claim.gameSession.gameRuleId ??
+            claim.gameSession.gameSlot.gameRuleId ??
+            null,
+          prizeAmount: payoutPool,
+          outcome: ChainRoundOutcome.WON,
+          winners: [
+            {
+              gameCartelaId: claim.gameCartela.id,
+              userId: claim.userId,
+              cartelaNumber: claim.gameCartela.cartela.number,
+              amount: payoutPool,
+            },
+          ],
+          winningBall:
+            claim.winningBallLetter != null && claim.winningBallNumber != null
+              ? {
+                  letter: claim.winningBallLetter,
+                  number: claim.winningBallNumber,
+                }
+              : null,
+        });
+      }
+
+      if (
+        isChainGame &&
+        this.chainRoundService.shouldContinueAfterRound(claim.gameSession)
+      ) {
+        await this.chainRoundService.invalidateStalePendingClaims(tx, {
+          sessionId: claim.gameSession.id,
+          roundIndex,
+        });
+
+        const chainAdvance = await this.chainRoundService.advanceToNextRound(
+          tx,
+          {
+            sessionId: claim.gameSession.id,
+            finishedRoundIndex: roundIndex,
+            slot: claim.gameSession.gameSlot,
+            winnerCartelaIds: [claim.gameCartela.id],
+            now: checkedAt,
+          },
+        );
+
+        await this.auditLogService.create(tx, {
+          actorId,
+          action: 'admin.bingo_claim.approve',
+          entity: 'BingoClaim',
+          entityId: claim.id,
+          metadata: {
+            sessionId: claim.gameSessionId,
+            gameCartelaId: claim.gameCartelaId,
+            userId: claim.userId,
+            roundIndex,
+            nextRoundIndex: chainAdvance.nextRoundIndex,
+          },
+        });
+
+        return {
+          claim: serializeBingoClaim(updatedClaim),
+          sessionId: claim.gameSession.id,
+          userId: claim.userId,
+          gameCartelaId: claim.gameCartela.id,
+          openedRegistration: null,
+          chainAdvance: {
+            advance: chainAdvance,
+            slotId: claim.gameSession.gameSlotId,
+            roundCount: claim.gameSession.gameSlot.roundCount ?? 1,
+            roundPrizeAmount: payoutPool.toString(),
+            cartelaNumber: claim.gameCartela.cartela.number,
+          },
+        };
+      }
+
+      const finishResult = await this.gameEngineService.finishGameWithWinner(
+        tx,
+        claim.gameSession.id,
+        claim.gameCartela.id,
+        checkedAt,
+      );
+
+      if (!finishResult.finished) {
+        throw new ConflictException('Game already finished');
+      }
 
       await this.auditLogService.create(tx, {
         actorId,
@@ -1278,6 +1370,13 @@ export class BingoClaimsService {
         userId: claim.userId,
         gameCartelaId: claim.gameCartela.id,
         openedRegistration: finishResult.openedRegistration,
+        chainAdvance: null as {
+          advance: ChainRoundAdvance;
+          slotId: string;
+          roundCount: number;
+          roundPrizeAmount: string;
+          cartelaNumber: number;
+        } | null,
       };
     });
 
@@ -1303,12 +1402,35 @@ export class BingoClaimsService {
       validPayload,
     );
 
-    await this.postGameRegistrationOpenerService.finalizeOpenedRegistration(
-      result.openedRegistration,
-    );
-    await this.gameEngineService.emitSessionFinished(result.sessionId, {
-      openedNextRegistration: result.openedRegistration != null,
-    });
+    if (result.chainAdvance != null) {
+      const chainEvent = result.chainAdvance;
+      this.chainRoundService.emitRoundFinished({
+        sessionId: result.sessionId,
+        slotId: chainEvent.slotId,
+        finishedRoundIndex: chainEvent.advance.finishedRoundIndex,
+        roundCount: chainEvent.roundCount,
+        pausedUntil: chainEvent.advance.pausedUntil.toISOString(),
+        nextRoundIndex: chainEvent.advance.nextRoundIndex,
+        nextRoundPrizeAmount:
+          chainEvent.advance.nextRoundPrizeAmount.toString(),
+        roundPrizeAmount: chainEvent.roundPrizeAmount,
+        winners: [
+          {
+            gameCartelaId: result.gameCartelaId,
+            cartelaNumber: chainEvent.cartelaNumber,
+            amount: chainEvent.roundPrizeAmount,
+          },
+        ],
+      });
+      await this.emitChainSessionUpdated(result.sessionId);
+    } else {
+      await this.postGameRegistrationOpenerService.finalizeOpenedRegistration(
+        result.openedRegistration,
+      );
+      await this.gameEngineService.emitSessionFinished(result.sessionId, {
+        openedNextRegistration: result.openedRegistration != null,
+      });
+    }
 
     await this.emitWalletUpdated(result.userId);
 

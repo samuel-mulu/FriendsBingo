@@ -855,9 +855,14 @@ export class GameEngineService {
     const winningCartelas = (updatedSession.gameCartelas ?? []).filter(
       (cartela) => cartela.isWinner,
     );
+    const winnerPayoutPool = isChainGameCategory(
+      updatedSession.gameSlot.category,
+    )
+      ? this.chainRoundService.resolveActiveRoundPrize(updatedSession)
+      : updatedSession.prizeAmount;
     const winnerPayoutsSummary = serializeWinnerPayoutsSummary(
       winningCartelas,
-      updatedSession.prizeAmount,
+      winnerPayoutPool,
     );
     const winnerPhoneDisplayMode =
       await this.appDisplayConfigService.getWinnerPhoneDisplayMode();

@@ -538,7 +538,7 @@ async function buildChainRoundPauseWinnerResults(
         winningBallLetter: true,
         winningBallNumber: true,
       },
-      orderBy: { checkedAt: 'asc' },
+      orderBy: { checkedAt: 'desc' },
     }),
   ]);
 
@@ -599,13 +599,15 @@ async function buildChainRoundPauseWinnerResults(
       o: cartela.o,
     };
     const claimCheckedAt = claimCheckedAtByCartelaId.get(winner.id);
-    const winnerCalledNumbers = claimCheckedAt
-      ? filterCalledNumbersAtClaimTime(calledNumbers, claimCheckedAt)
-      : calledNumbers.map(({ letter, number, order }) => ({
-          letter,
-          number,
-          order,
-        }));
+    const winnerCalledNumbers = roundWinningBall
+      ? filterCalledNumbersThroughWinningBall(calledNumbers, roundWinningBall)
+      : claimCheckedAt
+        ? filterCalledNumbersAtClaimTime(calledNumbers, claimCheckedAt)
+        : calledNumbers.map(({ letter, number, order }) => ({
+            letter,
+            number,
+            order,
+          }));
 
     const evaluation = resolveAcceptedEvaluation(
       evaluationService,
@@ -624,8 +626,8 @@ async function buildChainRoundPauseWinnerResults(
 
     const storedWinningBall = winningBallByCartelaId.get(winner.id);
     const lastCalledNumber =
-      storedWinningBall ??
       roundWinningBall ??
+      storedWinningBall ??
       sessionLastCalledNumber ??
       resolveWinningBallFromEvaluation(winnerCalledNumbers, evaluation);
 

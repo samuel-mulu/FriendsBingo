@@ -411,6 +411,12 @@ export const operationsSnapshotSessionSelect =
     scheduledStartAt: true,
     nextRoundStartsAt: true,
     roundIndex: true,
+    roundPausedUntil: true,
+    roundPrizeAmount: true,
+    roundResults: {
+      select: chainRoundResultSelect,
+      orderBy: { roundIndex: 'asc' as const },
+    },
     gameRuleId: true,
     gameRule: {
       select: operationsGameRuleSelect,

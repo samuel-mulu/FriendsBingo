@@ -127,6 +127,14 @@ type TerminalSessionContext = Pick<
   | 'noWinnerReason'
   | 'registeredCartelasCount'
   | 'calledNumbersCount'
+  | 'isChainGame'
+  | 'roundCount'
+  | 'roundPrizes'
+  | 'roundGameRuleIds'
+  | 'roundIndex'
+  | 'roundPrizeAmount'
+  | 'roundPausedUntil'
+  | 'roundResults'
 > & {
   winnerPayoutsSummary?: WinnerPayoutSummary[];
   winnerResults?: SessionWinnerResult[];
@@ -175,6 +183,14 @@ export function withTerminalSessionContextForPlayerSlot(
     noWinnerReason: session.noWinnerReason,
     registeredCartelasCount: session.registeredCartelasCount,
     calledNumbersCount: session.calledNumbersCount,
+    isChainGame: session.isChainGame,
+    roundCount: session.roundCount,
+    roundPrizes: session.roundPrizes,
+    roundGameRuleIds: session.roundGameRuleIds,
+    roundIndex: session.roundIndex,
+    roundPrizeAmount: session.roundPrizeAmount,
+    roundPausedUntil: session.roundPausedUntil,
+    roundResults: session.roundResults,
     winnerPayoutsSummary: session.winnerPayoutsSummary,
     winnerResults: session.winnerResults,
   };
@@ -204,6 +220,14 @@ export function withTerminalSessionContextForAdminSlot(
     noWinnerReason: session.noWinnerReason,
     registeredCartelasCount: session.registeredCartelasCount,
     calledNumbersCount: session.calledNumbersCount,
+    isChainGame: session.isChainGame,
+    roundCount: session.roundCount,
+    roundPrizes: session.roundPrizes,
+    roundGameRuleIds: session.roundGameRuleIds,
+    roundIndex: session.roundIndex,
+    roundPrizeAmount: session.roundPrizeAmount,
+    roundPausedUntil: session.roundPausedUntil,
+    roundResults: session.roundResults,
     winnerPayoutsSummary: session.winnerPayoutsSummary,
     winnerResults: session.winnerResults,
   };

@@ -96,6 +96,7 @@ import {
   CHAIN_GAME_MAX_INTER_ROUND_DELAY_SECONDS,
   CHAIN_GAME_MIN_INTER_ROUND_DELAY_SECONDS,
   buildChainRoundSeedData,
+  resolveRoundPrizeAmount,
 } from './chain-round.util';
 import { ChainRoundService } from './chain-round.service';
 import { GameLifecycleService } from './game-lifecycle.service';
@@ -130,6 +131,7 @@ import {
   buildRegisteredCartelasSummary,
   buildSessionCartelaChange,
   serializeWinnerPayoutsSummary,
+  serializeChainRoundResults,
   stampWinnerPayoutOwners,
   countRegistrationPaymentSources,
   countRegistrationPaymentSourcesFromGroups,
@@ -163,6 +165,7 @@ import {
   registrationSessionMetricsSelect,
   reservationConfirmSelect,
   type ActiveCartelaReservationSummaryRecord,
+  type ChainRoundResultRecord,
   type GameSessionRecord,
   type RegisteredCartelaSummaryRecord,
 } from './games.select';
@@ -4452,9 +4455,21 @@ export class GamesService {
           winners.map((winner) => [winner.cartelaId, winner.userId]),
         );
       }
+      const activeWinnerPayoutPool = isChainGameCategory(
+        effectiveLiveSession.gameSlot.category,
+      )
+        ? (effectiveLiveSession.roundPrizeAmount ??
+          resolveRoundPrizeAmount({
+            roundIndex: effectiveLiveSession.roundIndex ?? 1,
+            roundPrizes: effectiveLiveSession.gameSlot.roundPrizes,
+            fallbackPrizeAmount:
+              effectiveLiveSession.gameSlot.fixedPrizeAmount ??
+              effectiveLiveSession.prizeAmount,
+          }))
+        : effectiveLiveSession.prizeAmount;
       liveWinnerPayoutsSummary = serializeWinnerPayoutsSummary(
         winners,
-        effectiveLiveSession.prizeAmount,
+        activeWinnerPayoutPool,
       );
     }
 
@@ -4999,6 +5014,9 @@ export class GamesService {
       noWinnerReason: string | null;
       nextAutoCallAt: Date | null;
       roundIndex?: number | null;
+      roundPrizeAmount?: Prisma.Decimal | null;
+      roundPausedUntil?: Date | null;
+      roundResults?: ChainRoundResultRecord[];
       companyRevenue?: Prisma.Decimal;
       autoCallEnabled?: boolean;
       autoCallIntervalMs?: number | null;
@@ -5072,9 +5090,10 @@ export class GamesService {
       ? slot.roundGameRuleIds.map((value) => String(value))
       : null;
     const roundPrizeAmount =
-      roundPrizes != null && roundIndex >= 1 && roundIndex <= roundPrizes.length
+      session.roundPrizeAmount?.toString() ??
+      (roundPrizes != null && roundIndex >= 1 && roundIndex <= roundPrizes.length
         ? roundPrizes[roundIndex - 1]
-        : session.prizeAmount.toString();
+        : session.prizeAmount.toString());
     const effectiveGameRule = session.gameRule ?? slot.gameRule;
 
     return {
@@ -5089,6 +5108,7 @@ export class GamesService {
       category: slot.category ?? GameCategory.NORMAL,
       isBonus: isBonusCategory(slot.category),
       isBigGame: isBigGameCategory(slot.category),
+      isChainGame: isChainGameCategory(slot.category),
       fixedPrizeAmount: slot.fixedPrizeAmount?.toString() ?? null,
       maxCartelasPerPlayer: exposedMaxCartelasPerPlayer(
         slot.category,
@@ -5100,6 +5120,8 @@ export class GamesService {
       roundPrizes,
       roundGameRuleIds,
       roundPrizeAmount,
+      roundPausedUntil: session.roundPausedUntil ?? null,
+      roundResults: serializeChainRoundResults(session.roundResults),
       registrationDurationSeconds: slot.registrationDurationSeconds ?? null,
       autoCallIntervalSeconds: slot.autoCallIntervalSeconds ?? null,
       gameRule: effectiveGameRule

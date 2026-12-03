@@ -146,6 +146,8 @@ export class ChainRoundService {
             prizeAmount: true,
             paidAmount: true,
             outcome: true,
+            winningBallLetter: true,
+            winningBallNumber: true,
             finalizedAt: true,
             gameRule: { select: { key: true, name: true } },
             winners: {
@@ -210,6 +212,8 @@ export class ChainRoundService {
             ? 'CURRENT'
             : 'UPCOMING',
         finalizedAt: result?.finalizedAt ?? null,
+        winningBallLetter: result?.winningBallLetter ?? null,
+        winningBallNumber: result?.winningBallNumber ?? null,
         winners:
           result?.winners.map((winner) => ({
             gameCartelaId: winner.gameCartelaId,

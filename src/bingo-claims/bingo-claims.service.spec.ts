@@ -89,6 +89,7 @@ describe('BingoClaimsService Unit Tests', () => {
       get: jest.fn(),
       set: jest.fn(),
       del: jest.fn(),
+      invalidate: jest.fn(),
     };
     postGameRegistrationOpenerServiceMock = {
       openNextAutoQueueRegistrationInTransaction: jest
@@ -212,6 +213,124 @@ describe('BingoClaimsService Unit Tests', () => {
         'session-1',
         { openedNextRegistration: false },
       );
+    });
+  });
+
+  describe('approveClaim on CHAIN_GAME', () => {
+    it('pays active round prize, records round result, advances round, and skips emitSessionFinished on non-final round', async () => {
+      gameRuleEvaluationServiceMock.isManualRule.mockReturnValue(true);
+      chainRoundServiceMock.isChainSlot.mockReturnValue(true);
+      chainRoundServiceMock.resolveActiveRoundPrize.mockReturnValue(
+        new Prisma.Decimal(300),
+      );
+      chainRoundServiceMock.shouldContinueAfterRound = jest
+        .fn()
+        .mockReturnValue(true);
+      chainRoundServiceMock.recordRoundResult = jest
+        .fn()
+        .mockResolvedValue(undefined);
+      chainRoundServiceMock.invalidateStalePendingClaims = jest
+        .fn()
+        .mockResolvedValue(undefined);
+      chainRoundServiceMock.advanceToNextRound = jest.fn().mockResolvedValue({
+        finishedRoundIndex: 1,
+        nextRoundIndex: 2,
+        pausedUntil: new Date('2026-12-03T10:00:20.000Z'),
+        nextGameRuleId: 'rule-2',
+        nextRoundPrizeAmount: new Prisma.Decimal(500),
+      });
+      chainRoundServiceMock.emitRoundFinished = jest.fn();
+
+      const claimRecord = {
+        id: 'claim-manual-1',
+        gameSessionId: 'session-chain',
+        gameCartelaId: 'cartela-1',
+        userId: 'user-1',
+        status: 'PENDING',
+        checkedPattern: 'ROW',
+        winningBallLetter: 'I',
+        winningBallNumber: 20,
+        createdAt: new Date('2026-12-03T10:00:00.000Z'),
+        checkedAt: null,
+        user: {
+          id: 'user-1',
+          fullName: 'Test Player',
+          phoneNumber: '0911000000',
+        },
+        gameSession: {
+          id: 'session-chain',
+          gameSlotId: 'slot-chain',
+          playCode: 'CHAIN-01',
+          status: GameStatus.PLAYING,
+          prizeAmount: new Prisma.Decimal(1500),
+          roundIndex: 1,
+          gameRuleId: 'rule-1',
+          roundPrizeAmount: new Prisma.Decimal(300),
+          roundResults: [],
+          gameRule: { id: 'rule-1', key: 'ONE_LINE', name: 'One Line' },
+          gameSlot: {
+            id: 'slot-chain',
+            gameType: 'ONE_LINE',
+            name: 'Chain Room',
+            category: 'CHAIN_GAME',
+            roundCount: 3,
+            gameRuleId: 'rule-1',
+            fixedPrizeAmount: new Prisma.Decimal(1500),
+            roundPrizes: ['300', '500', '700'],
+            roundGameRuleIds: ['rule-1', 'rule-2', 'rule-3'],
+            interRoundDelaySeconds: 20,
+            gameRule: { id: 'rule-1', key: 'ONE_LINE', name: 'One Line' },
+          },
+        },
+        gameCartela: {
+          id: 'cartela-1',
+          status: GameCartelaStatus.REGISTERED,
+          isWinner: false,
+          blockedAt: null,
+          cartela: { id: 'c1', number: 12 },
+        },
+      };
+
+      prismaMock.bingoClaim.findUnique.mockResolvedValue(claimRecord);
+      prismaMock.gameCartela.updateMany = jest
+        .fn()
+        .mockResolvedValue({ count: 1 });
+      prismaMock.bingoClaim.update = jest.fn().mockResolvedValue({
+        ...claimRecord,
+        status: 'VALID',
+        checkedAt: new Date('2026-12-03T10:00:01.000Z'),
+      });
+      prismaMock.gameSession.findUnique.mockResolvedValue(null);
+      gameEngineServiceMock.finishGameWithWinner = jest.fn();
+
+      await service.approveClaim('claim-manual-1', 'admin-1');
+
+      expect(walletServiceMock.creditWallet).toHaveBeenCalledWith(
+        expect.anything(),
+        'user-1',
+        new Prisma.Decimal(300),
+        expect.objectContaining({
+          referenceId: 'cartela-1:round:1',
+        }),
+      );
+      expect(chainRoundServiceMock.recordRoundResult).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          roundIndex: 1,
+          prizeAmount: new Prisma.Decimal(300),
+          winningBall: { letter: 'I', number: 20 },
+        }),
+      );
+      expect(chainRoundServiceMock.advanceToNextRound).toHaveBeenCalled();
+      expect(chainRoundServiceMock.emitRoundFinished).toHaveBeenCalledWith(
+        expect.objectContaining({
+          finishedRoundIndex: 1,
+          nextRoundIndex: 2,
+          roundPrizeAmount: '300',
+        }),
+      );
+      expect(gameEngineServiceMock.finishGameWithWinner).not.toHaveBeenCalled();
+      expect(gameEngineServiceMock.emitSessionFinished).not.toHaveBeenCalled();
     });
   });
 });
