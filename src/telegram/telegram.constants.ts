@@ -6,25 +6,29 @@ export const TELEGRAM_BOT_POLLING_KEY = 'TELEGRAM_BOT_POLLING';
 
 export const BOT_CALLBACK_QUERIES = {
   PLAY: 'cmd_play',
+  REGISTER: 'cmd_register',
+  BALANCE: 'cmd_balance',
+  INSTRUCTIONS: 'cmd_instructions',
 } as const;
 
 /**
- * Bot commands registered with Telegram Bot API via setup CLI (English).
- * The bot's sole responsibility is launching/opening the Mini App.
+ * Bot commands registered with Telegram Bot API (English).
+ * Exposes only play, balance, instructions, and register.
  */
 export const TELEGRAM_BOT_COMMANDS_EN = [
-  { command: 'start', description: 'Open Friends Bingo' },
-  { command: 'play', description: 'Launch Friends Bingo App' },
+  { command: 'play', description: 'Play 🎮' },
+  { command: 'balance', description: 'My balance' },
+  { command: 'instructions', description: 'Instruction' },
+  { command: 'register', description: 'Register' },
 ] as const;
 
 /**
- * Bot commands registered with Telegram Bot API via setup CLI (Amharic).
- * The bot's sole responsibility is launching/opening the Mini App.
+ * Bot commands registered with Telegram Bot API (Amharic).
+ * Exposes only play, balance, instructions, and register.
  */
 export const TELEGRAM_BOT_COMMANDS_AM = [
-  { command: 'start', description: 'ፍሬንድስ ቢንጎን ክፈት' },
-  { command: 'play', description: 'የቢንጎ ጨዋታውን ጀምር' },
+  { command: 'play', description: 'ተጫወት 🎮' },
+  { command: 'balance', description: 'የእኔ ቀሪ ሂሳብ' },
+  { command: 'instructions', description: 'መመሪያ' },
+  { command: 'register', description: 'ተመዝገብ' },
 ] as const;
-
-/** Chat menu button text (persistent launcher button). */
-export const TELEGRAM_MENU_BUTTON_TEXT = '🎮 Play Bingo';

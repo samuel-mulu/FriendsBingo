@@ -54,6 +54,13 @@ export function buildMiniappPathUrl(
   return `${normalizedBase}${normalizedPath}`;
 }
 
+export type TelegramBotLang = 'en' | 'am';
+
+/** Resolve supported bot display language from a Telegram language_code. */
+export function resolveTelegramBotLang(languageCode?: string): TelegramBotLang {
+  return languageCode?.toLowerCase().startsWith('am') ? 'am' : 'en';
+}
+
 /**
  * Build a Mini App URL with an optional `startapp` query parameter
  * for Telegram deep-link payloads.

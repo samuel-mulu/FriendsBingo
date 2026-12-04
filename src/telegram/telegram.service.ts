@@ -9,13 +9,22 @@ import { Bot } from 'grammy';
 import type { Update } from 'grammy/types';
 import {
   BOT_CALLBACK_QUERIES,
+  TELEGRAM_BOT_COMMANDS_AM,
+  TELEGRAM_BOT_COMMANDS_EN,
   TELEGRAM_BOT_POLLING_KEY,
   TELEGRAM_BOT_TOKEN_KEY,
   TELEGRAM_BOT_USERNAME_KEY,
   TELEGRAM_MINIAPP_URL_KEY,
 } from './telegram.constants';
-import { handleStartCommand } from './commands/start.command';
+import { TelegramAccountService } from './telegram-account.service';
+import { handleBalanceCommand } from './commands/balance.command';
+import { handleInstructionsCommand } from './commands/instructions.command';
 import { handlePlayCommand } from './commands/play.command';
+import {
+  handleRegisterCommand,
+  handleSharedContact,
+} from './commands/register.command';
+import { handleStartCommand } from './commands/start.command';
 import {
   buildMiniappPathUrl,
   normalizeHttpsMiniappUrl,
@@ -46,7 +55,10 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
     (contact: SharedTelegramContact) => Promise<number>
   >();
 
-  constructor(private readonly configService: ConfigService) {}
+  constructor(
+    private readonly configService: ConfigService,
+    private readonly telegramAccountService: TelegramAccountService,
+  ) {}
 
   async onModuleInit(): Promise<void> {
     const token = this.configService.get<string>(TELEGRAM_BOT_TOKEN_KEY);
@@ -80,45 +92,60 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
       await next();
     });
 
-    // 1. App Launcher Commands (/start, /play, /app, /game, /lobby, /open)
-    this.bot.command(
-      ['start', 'play', 'app', 'game', 'lobby', 'open'],
-      async (ctx) => {
-        await handleStartCommand(ctx, miniappUrl);
-      },
-    );
+    // 1. Commands (/start, /play, /register, /balance, /instructions)
+    this.bot.command('start', async (ctx) => {
+      await handleStartCommand(ctx, miniappUrl);
+    });
 
-    // 2. Callback query for App Launcher
+    this.bot.command(['play', 'app', 'game', 'lobby', 'open'], async (ctx) => {
+      await handlePlayCommand(ctx, miniappUrl);
+    });
+
+    this.bot.command('register', async (ctx) => {
+      await handleRegisterCommand(ctx, this.telegramAccountService, miniappUrl);
+    });
+
+    this.bot.command('balance', async (ctx) => {
+      await handleBalanceCommand(ctx, this.telegramAccountService, miniappUrl);
+    });
+
+    this.bot.command('instructions', async (ctx) => {
+      await handleInstructionsCommand(ctx, miniappUrl);
+    });
+
+    // 2. Callback queries for the 4 main menu actions
     this.bot.callbackQuery(BOT_CALLBACK_QUERIES.PLAY, async (ctx) => {
       await ctx.answerCallbackQuery();
       await handlePlayCommand(ctx, miniappUrl);
     });
 
-    // 3. Shared contact (Mini App "Share my Telegram number"): Telegram delivers the
-    // contact to this chat. Only the sender's own number counts — Telegram verified it.
+    this.bot.callbackQuery(BOT_CALLBACK_QUERIES.REGISTER, async (ctx) => {
+      await ctx.answerCallbackQuery();
+      await handleRegisterCommand(ctx, this.telegramAccountService, miniappUrl);
+    });
+
+    this.bot.callbackQuery(BOT_CALLBACK_QUERIES.BALANCE, async (ctx) => {
+      await ctx.answerCallbackQuery();
+      await handleBalanceCommand(ctx, this.telegramAccountService, miniappUrl);
+    });
+
+    this.bot.callbackQuery(BOT_CALLBACK_QUERIES.INSTRUCTIONS, async (ctx) => {
+      await ctx.answerCallbackQuery();
+      await handleInstructionsCommand(ctx, miniappUrl);
+    });
+
+    // 3. Shared contact: Mini App sign-in fallback first, otherwise bot /register flow.
     this.bot.on('message:contact', async (ctx) => {
-      const contact = ctx.message.contact;
-      const fromId = ctx.from?.id;
-      if (!fromId || contact.user_id !== fromId) {
-        await ctx.reply(
-          'Please share your own phone number using the button in the Friends Bingo app.',
-        );
-        return;
-      }
-      const recorded = await this.emitContactShared({
-        telegramId: String(fromId),
-        phoneNumber: contact.phone_number,
-      });
-      await ctx.reply(
-        recorded > 0
-          ? 'Thanks! Your number was received. Return to Friends Bingo to finish signing in.'
-          : 'Thanks! Open Friends Bingo to continue.',
-        { reply_markup: { remove_keyboard: true } },
+      await handleSharedContact(
+        ctx,
+        this.telegramAccountService,
+        (contact) => this.emitContactShared(contact),
+        miniappUrl,
       );
     });
 
     // 4. Fallback message handler:
-    // Guides any user text or message back to opening the Friends Bingo Mini App.
+    // Guides any user text or message back to the 4-option menu.
     this.bot.on('message', async (ctx) => {
       await handleStartCommand(ctx, miniappUrl);
     });
@@ -129,6 +156,7 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
 
     if (pollingEnabled) {
       this.mode = 'polling';
+      void this.syncBotMenu();
       this.startPolling(botUsername);
     } else {
       this.mode = 'webhook';
@@ -139,6 +167,7 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
       // Eagerly initialize the bot so bot.me is available for webhook mode.
       try {
         await this.ensureBotInitialized();
+        await this.syncBotMenu();
         this.logger.log(
           `Telegram Bot fully initialized: @${this.bot.botInfo.username} (id: ${this.bot.botInfo.id})`,
         );
@@ -263,6 +292,23 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
       });
 
     await this.initPromise;
+  }
+
+  private async syncBotMenu(): Promise<void> {
+    if (!this.bot) return;
+    try {
+      await this.bot.api.setMyCommands([...TELEGRAM_BOT_COMMANDS_EN]);
+      await this.bot.api.setMyCommands([...TELEGRAM_BOT_COMMANDS_AM], {
+        language_code: 'am',
+      });
+      await this.bot.api.setChatMenuButton({
+        menu_button: { type: 'commands' },
+      });
+    } catch (err) {
+      this.logger.warn(
+        `Failed to sync Telegram bot commands/menu: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
   }
 
   /**

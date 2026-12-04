@@ -9,6 +9,7 @@ import { PrismaModule } from '../prisma/prisma.module';
 import { RealtimeModule } from '../realtime/realtime.module';
 import { SmsModule } from '../sms/sms.module';
 import { SupportModule } from '../support/support.module';
+import { TelegramModule } from '../telegram/telegram.module';
 import { UsersModule } from '../users/users.module';
 import { WithdrawalsModule } from '../withdrawals/withdrawals.module';
 import { LeaderboardModule } from '../leaderboard/leaderboard.module';
@@ -44,6 +45,7 @@ import { AdminController } from './admin.controller';
     RealtimeModule,
     SupportModule,
     SmsModule,
+    TelegramModule,
   ],
   controllers: [AdminController],
   providers: [

@@ -1,4 +1,5 @@
 import { Logger } from '@nestjs/common';
+import { UserStatus } from '@prisma/client';
 import { GrammyError } from 'grammy';
 import { mapPushRouteToMiniappPath } from './telegram-deeplink.util';
 import { TelegramNotifierService } from './telegram-notifier.service';
@@ -86,6 +87,7 @@ describe('TelegramNotifierService', () => {
     expect(prisma.user.findMany).toHaveBeenCalledWith({
       where: {
         id: { in: ['u1'] },
+        status: UserStatus.ACTIVE,
         telegramId: { not: null },
         telegramNotificationsBlockedAt: null,
       },
@@ -149,6 +151,60 @@ describe('TelegramNotifierService', () => {
         telegramNotificationsBlockedAt: { not: null },
       },
       data: { telegramNotificationsBlockedAt: null },
+    });
+  });
+
+  it('streams broadcasts in batches to all active, unblocked Telegram users', async () => {
+    prisma.user.findMany
+      .mockResolvedValueOnce([
+        { id: 'u1', telegramId: '111' },
+        { id: 'u2', telegramId: '222' },
+      ])
+      .mockResolvedValueOnce([{ id: 'u3', telegramId: '333' }]);
+
+    const summary = await service.notifyAllActiveUsers(
+      {
+        category: 'SYSTEM',
+        title: 'Maintenance Window',
+        body: 'Back in 10 mins.',
+        route: '/notifications',
+      },
+      { batchSize: 2, buttonLabel: '📢 View Notice' },
+    );
+
+    expect(prisma.user.findMany).toHaveBeenNthCalledWith(1, {
+      where: {
+        status: UserStatus.ACTIVE,
+        telegramId: { not: null },
+        telegramNotificationsBlockedAt: null,
+      },
+      select: { id: true, telegramId: true },
+      orderBy: { id: 'asc' },
+      take: 2,
+    });
+    expect(prisma.user.findMany).toHaveBeenNthCalledWith(2, {
+      where: {
+        status: UserStatus.ACTIVE,
+        telegramId: { not: null },
+        telegramNotificationsBlockedAt: null,
+      },
+      select: { id: true, telegramId: true },
+      orderBy: { id: 'asc' },
+      take: 2,
+      cursor: { id: 'u2' },
+      skip: 1,
+    });
+    expect(telegram.sendUserMessage).toHaveBeenCalledWith(
+      '333',
+      '<b>Maintenance Window</b>\nBack in 10 mins.',
+      { label: '📢 View Notice', url: 'https://mini.app/notifications' },
+    );
+    expect(summary).toMatchObject({
+      targeted: 3,
+      sent: 3,
+      blocked: 0,
+      failed: 0,
+      deliveredUserIds: ['u1', 'u2', 'u3'],
     });
   });
 });

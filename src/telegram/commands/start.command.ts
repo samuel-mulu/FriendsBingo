@@ -1,6 +1,9 @@
 import { Context } from 'grammy';
 import { getMainMenuKeyboard } from '../keyboards/main-menu.keyboard';
-import { escapeTelegramHtml } from '../telegram-formatting.util';
+import {
+  escapeTelegramHtml,
+  resolveTelegramBotLang,
+} from '../telegram-formatting.util';
 
 export async function handleStartCommand(
   ctx: Context,
@@ -11,7 +14,8 @@ export async function handleStartCommand(
     typeof ctx.match === 'string' && ctx.match.trim().length > 0
       ? ctx.match.trim()
       : undefined;
-  const isAmharic = ctx.from?.language_code?.toLowerCase().startsWith('am');
+  const lang = resolveTelegramBotLang(ctx.from?.language_code);
+  const isAmharic = lang === 'am';
 
   const welcomeMessageEn = `
 🎉 <b>Welcome to Friends Bingo, ${firstName}!</b>

@@ -1,28 +1,64 @@
-import { InlineKeyboard } from 'grammy';
+import { InlineKeyboard, Keyboard } from 'grammy';
 import { BOT_CALLBACK_QUERIES } from '../telegram.constants';
-import { buildMiniappStartUrl } from '../telegram-formatting.util';
+import {
+  buildMiniappStartUrl,
+  type TelegramBotLang,
+} from '../telegram-formatting.util';
 
-/**
- * Returns a focused, single-purpose inline keyboard that launches the
- * Friends Bingo Telegram Mini App directly inside Telegram.
- */
-export function getMainMenuKeyboard(
+/** Inline keyboard with just the Play Friends Bingo launcher button. */
+export function getPlayKeyboard(
   miniappUrl?: string,
   startParam?: string,
-  lang: 'en' | 'am' = 'en',
+  lang: TelegramBotLang = 'en',
 ): InlineKeyboard {
   const keyboard = new InlineKeyboard();
-
   const playLabel =
     lang === 'am' ? '🎮 ፍሬንድስ ቢንጎን ክፈት' : '🎮 Play Friends Bingo';
 
   if (miniappUrl) {
-    const playUrl = buildMiniappStartUrl(miniappUrl, startParam);
-    keyboard.webApp(playLabel, playUrl);
+    keyboard.webApp(playLabel, buildMiniappStartUrl(miniappUrl, startParam));
   } else {
-    // Fallback if Mini App URL is not yet configured in environment
     keyboard.text(playLabel, BOT_CALLBACK_QUERIES.PLAY);
   }
 
   return keyboard;
+}
+
+/**
+ * Returns the 4-option inline keyboard (Play, Register, Balance, Instructions)
+ * shown on `/start` and menu interactions.
+ */
+export function getMainMenuKeyboard(
+  miniappUrl?: string,
+  startParam?: string,
+  lang: TelegramBotLang = 'en',
+): InlineKeyboard {
+  const keyboard = getPlayKeyboard(miniappUrl, startParam, lang);
+
+  if (lang === 'am') {
+    keyboard
+      .row()
+      .text('📝 ተመዝገብ', BOT_CALLBACK_QUERIES.REGISTER)
+      .text('💰 ቀሪ ሂሳብ', BOT_CALLBACK_QUERIES.BALANCE)
+      .row()
+      .text('📖 መመሪያ', BOT_CALLBACK_QUERIES.INSTRUCTIONS);
+  } else {
+    keyboard
+      .row()
+      .text('📝 Register', BOT_CALLBACK_QUERIES.REGISTER)
+      .text('💰 Balance', BOT_CALLBACK_QUERIES.BALANCE)
+      .row()
+      .text('📖 Instructions', BOT_CALLBACK_QUERIES.INSTRUCTIONS);
+  }
+
+  return keyboard;
+}
+
+/** One-time reply keyboard prompting the user to share their own Telegram contact. */
+export function getShareContactKeyboard(
+  lang: TelegramBotLang = 'en',
+): Keyboard {
+  const label = lang === 'am' ? '📱 ስልክ ቁጥሬን አጋራ' : '📱 Share My Contact';
+
+  return new Keyboard().requestContact(label).oneTime().resized();
 }

@@ -3,9 +3,7 @@ import { Bot } from 'grammy';
 import {
   TELEGRAM_BOT_COMMANDS_AM,
   TELEGRAM_BOT_COMMANDS_EN,
-  TELEGRAM_MENU_BUTTON_TEXT,
 } from '../src/telegram/telegram.constants';
-import { normalizeHttpsMiniappUrl } from '../src/telegram/telegram-formatting.util';
 
 async function main() {
   console.log('====================================================');
@@ -74,27 +72,14 @@ async function main() {
     });
     console.log('   ✅ Amharic commands registered.');
 
-    // 5. Configure Chat Menu Button (Persistent WebApp Launcher)
-    const rawMiniappUrl = process.env.TELEGRAM_MINIAPP_URL;
-    const miniappUrl = normalizeHttpsMiniappUrl(rawMiniappUrl);
-
-    if (miniappUrl) {
-      console.log(`\n📱 Setting Chat Menu Button to: ${miniappUrl}...`);
-      await bot.api.setChatMenuButton({
-        menu_button: {
-          type: 'web_app',
-          text: TELEGRAM_MENU_BUTTON_TEXT,
-          web_app: {
-            url: miniappUrl,
-          },
-        },
-      });
-      console.log('   ✅ Chat Menu Button configured successfully.');
-    } else {
-      console.warn(
-        '\n⚠️  Warning: TELEGRAM_MINIAPP_URL is not set or not HTTPS. Skipping Menu Button setup.',
-      );
-    }
+    // 5. Configure Chat Menu Button to show slash commands (/play, /balance, /instructions, /register)
+    console.log('\n📱 Setting Chat Menu Button to commands menu...');
+    await bot.api.setChatMenuButton({
+      menu_button: {
+        type: 'commands',
+      },
+    });
+    console.log('   ✅ Chat Menu Button configured to show commands.');
 
     // 6. Handle Webhook Registration if requested
     if (webhookUrlArg) {

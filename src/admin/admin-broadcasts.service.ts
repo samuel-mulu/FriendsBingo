@@ -1,11 +1,14 @@
 import {
   BadRequestException,
   Injectable,
+  Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { AdminBroadcastCategory, Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { RealtimeService } from '../realtime/realtime.service';
+import { TelegramNotifierService } from '../telegram/telegram-notifier.service';
 import { CreateAdminBroadcastDto } from './dto/create-admin-broadcast.dto';
 
 const adminBroadcastSelect = {
@@ -34,9 +37,12 @@ type PrismaClientLike = PrismaService | Prisma.TransactionClient;
 
 @Injectable()
 export class AdminBroadcastsService {
+  private readonly logger = new Logger(AdminBroadcastsService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly realtimeService: RealtimeService,
+    @Optional() private readonly telegramNotifier?: TelegramNotifierService,
   ) {}
 
   async create(
@@ -72,6 +78,7 @@ export class AdminBroadcastsService {
 
     const payload = this.serializeBroadcast(broadcast);
     this.realtimeService.emitToAllRealtimeClients('admin:broadcast', payload);
+    void this.notifyBroadcastInBackground(broadcast);
     return payload;
   }
 
@@ -127,6 +134,7 @@ export class AdminBroadcastsService {
 
       const payload = this.serializeBroadcast(broadcast);
       this.realtimeService.emitToAllRealtimeClients('admin:broadcast', payload);
+      void this.notifyBroadcastInBackground(broadcast);
       return payload;
     }
 
@@ -169,6 +177,7 @@ export class AdminBroadcastsService {
       'admin:broadcast_remind',
       payload,
     );
+    void this.notifyBroadcastInBackground(broadcast);
     return payload;
   }
 
@@ -290,6 +299,30 @@ export class AdminBroadcastsService {
       data: { forcedLive: false },
     });
     return ids;
+  }
+
+  private async notifyBroadcastInBackground(
+    broadcast: AdminBroadcastRecord,
+  ): Promise<void> {
+    if (!this.telegramNotifier) return;
+    const isForced = broadcast.category === AdminBroadcastCategory.FORCED;
+    try {
+      await this.telegramNotifier.notifyAllActiveUsers(
+        {
+          category: 'SYSTEM',
+          title: `${isForced ? '🚨' : '📢'} ${broadcast.title}`,
+          body: broadcast.body,
+          route: isForced ? '/games' : '/notifications',
+        },
+        { buttonLabel: '📢 View Notice' },
+      );
+    } catch (error) {
+      this.logger.warn(
+        `Admin broadcast Telegram delivery failed id=${broadcast.id}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
   }
 
   private emitBroadcastRemoved(id: string) {

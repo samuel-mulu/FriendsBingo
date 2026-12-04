@@ -1,4 +1,4 @@
-import { GamePushMode } from '@prisma/client';
+import { GamePushMode, UserStatus } from '@prisma/client';
 import { GamePushNotificationsService } from './game-push-notifications.service';
 import {
   isBroadcastGameCategory,
@@ -49,28 +49,34 @@ describe('GamePushNotificationsService audience filters', () => {
     );
   });
 
-  it('lists only ALWAYS users for broadcast audience', async () => {
-    prisma.pushDevice.findMany.mockResolvedValue([
-      { userId: 'always-1' },
-      { userId: 'always-2' },
+  it('lists active ALWAYS users with enabled push devices or unblocked Telegram accounts', async () => {
+    prisma.user.findMany.mockResolvedValue([
+      { id: 'always-mobile-1' },
+      { id: 'always-tg-only-2' },
     ]);
 
     await expect(service.listBroadcastPushUserIds()).resolves.toEqual([
-      'always-1',
-      'always-2',
+      'always-mobile-1',
+      'always-tg-only-2',
     ]);
 
-    expect(prisma.pushDevice.findMany).toHaveBeenCalledWith({
+    expect(prisma.user.findMany).toHaveBeenCalledWith({
       where: {
-        enabled: true,
-        user: { gamePushMode: GamePushMode.ALWAYS },
+        status: UserStatus.ACTIVE,
+        gamePushMode: GamePushMode.ALWAYS,
+        OR: [
+          { pushDevices: { some: { enabled: true } } },
+          {
+            telegramId: { not: null },
+            telegramNotificationsBlockedAt: null,
+          },
+        ],
       },
-      select: { userId: true },
-      distinct: ['userId'],
+      select: { id: true },
     });
   });
 
-  it('filters session audience to exclude OFF only', async () => {
+  it('filters session audience to exclude OFF and non-ACTIVE users', async () => {
     prisma.user.findMany.mockResolvedValue([
       { id: 'always-user' },
       { id: 'registered-only-user' },
@@ -90,6 +96,7 @@ describe('GamePushNotificationsService audience filters', () => {
         id: {
           in: ['always-user', 'registered-only-user', 'off-user'],
         },
+        status: UserStatus.ACTIVE,
         gamePushMode: { not: GamePushMode.OFF },
       },
       select: { id: true },
@@ -106,6 +113,8 @@ describe('GamePushNotificationsService audience filters', () => {
 
     await service.notifyWinnerWindowStarted('session-1', ['off-user']);
 
-    expect(notificationsService.sendAppNotificationToUsers).not.toHaveBeenCalled();
+    expect(
+      notificationsService.sendAppNotificationToUsers,
+    ).not.toHaveBeenCalled();
   });
 });

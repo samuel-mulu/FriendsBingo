@@ -179,7 +179,9 @@ describe('AdminBroadcastsService', () => {
         adminBroadcast: {
           findUnique: jest
             .fn()
-            .mockResolvedValue(buildRecord({ category: AdminBroadcastCategory.DISMISSIBLE })),
+            .mockResolvedValue(
+              buildRecord({ category: AdminBroadcastCategory.DISMISSIBLE }),
+            ),
         },
       };
       const service = new AdminBroadcastsService(
@@ -187,8 +189,138 @@ describe('AdminBroadcastsService', () => {
         { emitToAllRealtimeClients: jest.fn() } as never,
       );
 
-      await expect(service.setForcedLive(broadcastId, true)).rejects.toBeInstanceOf(
-        BadRequestException,
+      await expect(
+        service.setForcedLive(broadcastId, true),
+      ).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('notifies active Telegram users when turning a forced broadcast on', async () => {
+      const notifyAllActiveUsers = jest.fn().mockResolvedValue({
+        targeted: 1,
+        sent: 1,
+        blocked: 0,
+        failed: 0,
+        deliveredUserIds: ['u1'],
+      });
+      const tx = {
+        adminBroadcast: {
+          findMany: jest.fn().mockResolvedValue([]),
+          update: jest.fn().mockResolvedValue(
+            buildRecord({
+              category: AdminBroadcastCategory.FORCED,
+              forcedLive: true,
+            }),
+          ),
+        },
+        adminBroadcastDismissal: {
+          deleteMany: jest.fn().mockResolvedValue({}),
+        },
+      };
+      const prisma = {
+        adminBroadcast: {
+          findUnique: jest.fn().mockResolvedValue(
+            buildRecord({
+              category: AdminBroadcastCategory.FORCED,
+              forcedLive: false,
+            }),
+          ),
+        },
+        $transaction: jest.fn((cb: (client: typeof tx) => Promise<unknown>) =>
+          cb(tx),
+        ),
+      };
+      const service = new AdminBroadcastsService(
+        prisma as never,
+        { emitToAllRealtimeClients: jest.fn() } as never,
+        { notifyAllActiveUsers } as never,
+      );
+
+      await service.setForcedLive(broadcastId, true);
+      await Promise.resolve();
+
+      expect(notifyAllActiveUsers).toHaveBeenCalledWith(
+        expect.objectContaining({
+          category: 'SYSTEM',
+          title: '🚨 Title',
+          body: 'Body',
+          route: '/games',
+        }),
+        expect.objectContaining({ buttonLabel: '📢 View Notice' }),
+      );
+    });
+  });
+
+  describe('Telegram broadcast delivery on create & remind', () => {
+    it('dispatches Telegram broadcast on create without blocking HTTP response on errors', async () => {
+      const notifyAllActiveUsers = jest
+        .fn()
+        .mockRejectedValue(new Error('Telegram timeout'));
+      const tx = {
+        adminBroadcast: {
+          findMany: jest.fn().mockResolvedValue([]),
+          create: jest.fn().mockResolvedValue(buildRecord()),
+        },
+      };
+      const prisma = {
+        $transaction: jest.fn((cb: (client: typeof tx) => Promise<unknown>) =>
+          cb(tx),
+        ),
+      };
+      const service = new AdminBroadcastsService(
+        prisma as never,
+        { emitToAllRealtimeClients: jest.fn() } as never,
+        { notifyAllActiveUsers } as never,
+      );
+
+      const res = await service.create('admin-1', {
+        title: 'Title',
+        body: 'Body',
+        category: AdminBroadcastCategory.DISMISSIBLE,
+      });
+
+      expect(res.id).toBe(broadcastId);
+      expect(notifyAllActiveUsers).toHaveBeenCalledWith(
+        expect.objectContaining({
+          category: 'SYSTEM',
+          title: '📢 Title',
+          body: 'Body',
+          route: '/notifications',
+        }),
+        expect.objectContaining({ buttonLabel: '📢 View Notice' }),
+      );
+    });
+
+    it('dispatches Telegram broadcast on remind for dismissible broadcasts', async () => {
+      const notifyAllActiveUsers = jest.fn().mockResolvedValue({
+        targeted: 1,
+        sent: 1,
+        blocked: 0,
+        failed: 0,
+        deliveredUserIds: ['u1'],
+      });
+      const prisma = {
+        adminBroadcast: {
+          findUnique: jest.fn().mockResolvedValue(buildRecord()),
+        },
+        adminBroadcastDismissal: {
+          deleteMany: jest.fn().mockResolvedValue({ count: 2 }),
+        },
+      };
+      const service = new AdminBroadcastsService(
+        prisma as never,
+        { emitToAllRealtimeClients: jest.fn() } as never,
+        { notifyAllActiveUsers } as never,
+      );
+
+      await service.remind(broadcastId);
+
+      expect(notifyAllActiveUsers).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: '📢 Title',
+          body: 'Body',
+          route: '/notifications',
+        }),
+        expect.objectContaining({ buttonLabel: '📢 View Notice' }),
       );
     });
   });

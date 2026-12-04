@@ -1,5 +1,11 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { GameCategory, GamePushMode, GameStatus, Prisma } from '@prisma/client';
+import {
+  GameCategory,
+  GamePushMode,
+  GameStatus,
+  Prisma,
+  UserStatus,
+} from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { NotificationsService } from './notifications.service';
 import { gameSessionSelect } from '../games/games.select';
@@ -60,17 +66,20 @@ export class GamePushNotificationsService {
       ? pushNotificationMessages.bonusGameStarted.body(gameName)
       : pushNotificationMessages.gameStarted.body(gameLabel);
 
-    await this.notificationsService.sendAppNotificationToUsers(eligibleUserIds, {
-      category,
-      title,
-      body,
-      route: this.liveRoute(session.id),
-      entityId: session.id,
-      data: {
-        ...this.sessionData(session),
-        gameCategory: session.gameSlot.category,
+    await this.notificationsService.sendAppNotificationToUsers(
+      eligibleUserIds,
+      {
+        category,
+        title,
+        body,
+        route: this.liveRoute(session.id),
+        entityId: session.id,
+        data: {
+          ...this.sessionData(session),
+          gameCategory: session.gameSlot.category,
+        },
       },
-    });
+    );
   }
 
   async notifyWinnerWindowStarted(
@@ -218,41 +227,51 @@ export class GamePushNotificationsService {
       return;
     }
 
-    await this.notificationsService.sendAppNotificationToUsers(eligibleUserIds, {
-      category: 'BIG_GAME_TICKET_GRANTED',
-      title: pushNotificationMessages.bigGameTicketGranted.title,
-      body: pushNotificationMessages.bigGameTicketGranted.body(
-        ticketCount,
-        gameName,
-      ),
-      route: '/games/big-game',
-      entityId: `${bigGameSlotId}:${userId}`,
-      data: {
-        bigGameSlotId,
-        ticketCount: String(ticketCount),
-        ...(netPrizeAmount ? { netPrizeAmount } : {}),
+    await this.notificationsService.sendAppNotificationToUsers(
+      eligibleUserIds,
+      {
+        category: 'BIG_GAME_TICKET_GRANTED',
+        title: pushNotificationMessages.bigGameTicketGranted.title,
+        body: pushNotificationMessages.bigGameTicketGranted.body(
+          ticketCount,
+          gameName,
+        ),
+        route: '/games/big-game',
+        entityId: `${bigGameSlotId}:${userId}`,
+        data: {
+          bigGameSlotId,
+          ticketCount: String(ticketCount),
+          ...(netPrizeAmount ? { netPrizeAmount } : {}),
+        },
       },
-    });
+    );
   }
 
   /**
-   * Broadcast audience: enabled devices whose user opted into ALWAYS.
+   * Broadcast audience: active users who opted into ALWAYS and have either
+   * an enabled mobile push device or an unblocked Telegram bot link.
    * REGISTERED_ONLY and OFF are excluded without scanning cartelas.
    */
   async listBroadcastPushUserIds() {
-    const devices = await this.prisma.pushDevice.findMany({
+    const users = await this.prisma.user.findMany({
       where: {
-        enabled: true,
-        user: { gamePushMode: GamePushMode.ALWAYS },
+        status: UserStatus.ACTIVE,
+        gamePushMode: GamePushMode.ALWAYS,
+        OR: [
+          { pushDevices: { some: { enabled: true } } },
+          {
+            telegramId: { not: null },
+            telegramNotificationsBlockedAt: null,
+          },
+        ],
       },
-      select: { userId: true },
-      distinct: ['userId'],
+      select: { id: true },
     });
-    return devices.map((device) => device.userId);
+    return users.map((user) => user.id);
   }
 
   /**
-   * Session audience: keep ALWAYS and REGISTERED_ONLY; drop OFF.
+   * Session audience: keep active ALWAYS and REGISTERED_ONLY; drop OFF/BLOCKED.
    * Operates on the already-small participant id list.
    */
   async filterSessionPushUserIds(userIds: string[]) {
@@ -264,6 +283,7 @@ export class GamePushNotificationsService {
     const users = await this.prisma.user.findMany({
       where: {
         id: { in: uniqueUserIds },
+        status: UserStatus.ACTIVE,
         gamePushMode: { not: GamePushMode.OFF },
       },
       select: { id: true },

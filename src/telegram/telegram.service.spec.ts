@@ -6,11 +6,17 @@ import {
 } from './telegram-formatting.util';
 import { handleStartCommand } from './commands/start.command';
 import { handlePlayCommand } from './commands/play.command';
+import {
+  handleRegisterCommand,
+  handleSharedContact,
+} from './commands/register.command';
+import { handleBalanceCommand } from './commands/balance.command';
+import { handleInstructionsCommand } from './commands/instructions.command';
 import { getMainMenuKeyboard } from './keyboards/main-menu.keyboard';
 import {
+  BOT_CALLBACK_QUERIES,
   TELEGRAM_BOT_COMMANDS_AM,
   TELEGRAM_BOT_COMMANDS_EN,
-  TELEGRAM_MENU_BUTTON_TEXT,
 } from './telegram.constants';
 import { envValidationSchema } from '../config/env.validation';
 
@@ -21,7 +27,9 @@ describe('Telegram Formatting Utilities', () => {
       expect(escapeTelegramHtml('<script>alert("xss")</script>')).toBe(
         '&lt;script&gt;alert("xss")&lt;/script&gt;',
       );
-      expect(escapeTelegramHtml('A < B & B > C')).toBe('A &lt; B &amp; B &gt; C');
+      expect(escapeTelegramHtml('A < B & B > C')).toBe(
+        'A &lt; B &amp; B &gt; C',
+      );
     });
 
     it('should leave strings without special characters untouched', () => {
@@ -34,9 +42,9 @@ describe('Telegram Formatting Utilities', () => {
       expect(normalizeHttpsMiniappUrl('https://example.com/')).toBe(
         'https://example.com',
       );
-      expect(normalizeHttpsMiniappUrl('  https://friends-mini-app.vercel.app///  ')).toBe(
-        'https://friends-mini-app.vercel.app',
-      );
+      expect(
+        normalizeHttpsMiniappUrl('  https://friends-mini-app.vercel.app///  '),
+      ).toBe('https://friends-mini-app.vercel.app');
     });
 
     it('should reject non-HTTPS URLs', () => {
@@ -54,23 +62,23 @@ describe('Telegram Formatting Utilities', () => {
 
   describe('buildMiniappPathUrl', () => {
     it('should cleanly join base URL and relative path without double slashes', () => {
-      expect(
-        buildMiniappPathUrl('https://example.com', '/wallet'),
-      ).toBe('https://example.com/wallet');
-      expect(
-        buildMiniappPathUrl('https://example.com/', 'wallet'),
-      ).toBe('https://example.com/wallet');
-      expect(
-        buildMiniappPathUrl('https://example.com///', '/wallet'),
-      ).toBe('https://example.com/wallet');
+      expect(buildMiniappPathUrl('https://example.com', '/wallet')).toBe(
+        'https://example.com/wallet',
+      );
+      expect(buildMiniappPathUrl('https://example.com/', 'wallet')).toBe(
+        'https://example.com/wallet',
+      );
+      expect(buildMiniappPathUrl('https://example.com///', '/wallet')).toBe(
+        'https://example.com/wallet',
+      );
     });
   });
 
   describe('buildMiniappStartUrl', () => {
     it('should append startapp query param when provided', () => {
-      expect(
-        buildMiniappStartUrl('https://example.com', 'referral_123'),
-      ).toBe('https://example.com/?startapp=referral_123');
+      expect(buildMiniappStartUrl('https://example.com', 'referral_123')).toBe(
+        'https://example.com/?startapp=referral_123',
+      );
     });
 
     it('should return baseUrl unchanged when startParam is missing or empty', () => {
@@ -86,29 +94,55 @@ describe('Telegram Formatting Utilities', () => {
 
 describe('Telegram Bot Commands & Launcher', () => {
   describe('Command Lists', () => {
-    it('should only register app launcher commands (start, play)', () => {
+    it('should register play, balance, instructions, and register commands only', () => {
       const enCommands = TELEGRAM_BOT_COMMANDS_EN.map((c) => c.command);
-      expect(enCommands).toEqual(['start', 'play']);
+      expect(enCommands).toEqual([
+        'play',
+        'balance',
+        'instructions',
+        'register',
+      ]);
 
       const amCommands = TELEGRAM_BOT_COMMANDS_AM.map((c) => c.command);
-      expect(amCommands).toEqual(['start', 'play']);
-      expect(TELEGRAM_MENU_BUTTON_TEXT).toBe('🎮 Play Bingo');
+      expect(amCommands).toEqual([
+        'play',
+        'balance',
+        'instructions',
+        'register',
+      ]);
     });
   });
 
   describe('getMainMenuKeyboard', () => {
-    it('should create web_app launcher button when miniappUrl is HTTPS', () => {
-      const keyboard = getMainMenuKeyboard('https://example.com', 'ref123', 'en');
+    it('should include Play, Register, Balance, and Instructions inline buttons', () => {
+      const keyboard = getMainMenuKeyboard(
+        'https://example.com',
+        'ref123',
+        'en',
+      );
       const inlineKeyboard = keyboard.inline_keyboard;
-      expect(inlineKeyboard.length).toBe(1);
+      expect(inlineKeyboard.length).toBe(3);
       expect(inlineKeyboard[0][0].text).toBe('🎮 Play Friends Bingo');
-      expect(inlineKeyboard[0][0].web_app?.url).toBe(
+      expect((inlineKeyboard[0][0] as any).web_app?.url).toBe(
         'https://example.com/?startapp=ref123',
+      );
+      expect((inlineKeyboard[1][0] as any).callback_data).toBe(
+        BOT_CALLBACK_QUERIES.REGISTER,
+      );
+      expect((inlineKeyboard[1][1] as any).callback_data).toBe(
+        BOT_CALLBACK_QUERIES.BALANCE,
+      );
+      expect((inlineKeyboard[2][0] as any).callback_data).toBe(
+        BOT_CALLBACK_QUERIES.INSTRUCTIONS,
       );
     });
 
-    it('should use Amharic label when language is am', () => {
-      const keyboard = getMainMenuKeyboard('https://example.com', undefined, 'am');
+    it('should use Amharic labels when language is am', () => {
+      const keyboard = getMainMenuKeyboard(
+        'https://example.com',
+        undefined,
+        'am',
+      );
       const inlineKeyboard = keyboard.inline_keyboard;
       expect(inlineKeyboard[0][0].text).toBe('🎮 ፍሬንድስ ቢንጎን ክፈት');
     });
@@ -156,6 +190,218 @@ describe('Telegram Bot Commands & Launcher', () => {
       expect(options.parse_mode).toBe('HTML');
       expect(text).toContain('ለመጫወት ዝግጁ ነዎት?');
       expect(options.reply_markup).toBeDefined();
+    });
+  });
+
+  describe('handleRegisterCommand', () => {
+    it('shows existing balance when user is already registered', async () => {
+      const mockReply = jest.fn().mockResolvedValue(undefined);
+      const mockAccountService: any = {
+        getBalanceByTelegramId: jest.fn().mockResolvedValue({
+          status: 'ACTIVE',
+          fullName: 'Abebe',
+          balance: '120.00',
+          lockedBalance: '0.00',
+          bonusCartelaBalance: 1,
+          bigGameTickets: 0,
+        }),
+      };
+
+      await handleRegisterCommand(
+        {
+          from: { id: 1001, language_code: 'en' },
+          reply: mockReply,
+        } as any,
+        mockAccountService,
+        'https://example.com',
+      );
+
+      expect(mockReply).toHaveBeenCalledTimes(1);
+      const [text, options] = mockReply.mock.calls[0];
+      expect(text).toContain('120.00 ETB');
+      expect(options.reply_markup?.inline_keyboard).toBeDefined();
+    });
+
+    it('requests contact via one-time reply keyboard when user is not registered', async () => {
+      const mockReply = jest.fn().mockResolvedValue(undefined);
+      const mockAccountService: any = {
+        getBalanceByTelegramId: jest.fn().mockResolvedValue(null),
+      };
+
+      await handleRegisterCommand(
+        {
+          from: { id: 1001, language_code: 'en' },
+          reply: mockReply,
+        } as any,
+        mockAccountService,
+        'https://example.com',
+      );
+
+      expect(mockReply).toHaveBeenCalledTimes(1);
+      const [, options] = mockReply.mock.calls[0];
+      expect(options.reply_markup?.keyboard[0][0].request_contact).toBe(true);
+      expect(options.reply_markup?.one_time_keyboard).toBe(true);
+    });
+  });
+
+  describe('handleBalanceCommand', () => {
+    it('prompts unregistered user to share contact to register', async () => {
+      const mockReply = jest.fn().mockResolvedValue(undefined);
+      const mockAccountService: any = {
+        getBalanceByTelegramId: jest.fn().mockResolvedValue(null),
+      };
+
+      await handleBalanceCommand(
+        {
+          from: { id: 1001, language_code: 'en' },
+          reply: mockReply,
+        } as any,
+        mockAccountService,
+        'https://example.com',
+      );
+
+      const [text, options] = mockReply.mock.calls[0];
+      expect(text).toContain('not registered');
+      expect(options.reply_markup?.keyboard[0][0].request_contact).toBe(true);
+    });
+
+    it('prints balance details for active registered user', async () => {
+      const mockReply = jest.fn().mockResolvedValue(undefined);
+      const mockAccountService: any = {
+        getBalanceByTelegramId: jest.fn().mockResolvedValue({
+          status: 'ACTIVE',
+          fullName: 'Abebe',
+          balance: '250.00',
+          lockedBalance: '50.00',
+          bonusCartelaBalance: 2,
+          bigGameTickets: 1,
+        }),
+      };
+
+      await handleBalanceCommand(
+        {
+          from: { id: 1001, language_code: 'en' },
+          reply: mockReply,
+        } as any,
+        mockAccountService,
+        'https://example.com',
+      );
+
+      const [text, options] = mockReply.mock.calls[0];
+      expect(text).toContain('250.00 ETB');
+      expect(text).toContain('50.00 ETB');
+      expect(text).toContain('2');
+      expect(options.reply_markup?.inline_keyboard).toBeDefined();
+    });
+  });
+
+  describe('handleInstructionsCommand', () => {
+    it('sends gameplay instructions in English and Amharic with launcher button', async () => {
+      const mockReplyEn = jest.fn().mockResolvedValue(undefined);
+      await handleInstructionsCommand(
+        { from: { language_code: 'en' }, reply: mockReplyEn } as any,
+        'https://example.com',
+      );
+      expect(mockReplyEn.mock.calls[0][0]).toContain('How to Play');
+
+      const mockReplyAm = jest.fn().mockResolvedValue(undefined);
+      await handleInstructionsCommand(
+        { from: { language_code: 'am' }, reply: mockReplyAm } as any,
+        'https://example.com',
+      );
+      expect(mockReplyAm.mock.calls[0][0]).toContain('እንዴት እንደሚጫወቱ');
+    });
+  });
+
+  describe('handleSharedContact', () => {
+    it('rejects contacts shared from another user', async () => {
+      const mockReply = jest.fn().mockResolvedValue(undefined);
+      const mockAccountService: any = {
+        registerOrLinkFromContact: jest.fn(),
+      };
+      const emitMiniappContact = jest.fn();
+
+      await handleSharedContact(
+        {
+          from: { id: 1001, language_code: 'en' },
+          message: {
+            contact: { user_id: 2002, phone_number: '+251911223344' },
+          },
+          reply: mockReply,
+        } as any,
+        mockAccountService,
+        emitMiniappContact,
+        'https://example.com',
+      );
+
+      expect(emitMiniappContact).not.toHaveBeenCalled();
+      expect(
+        mockAccountService.registerOrLinkFromContact,
+      ).not.toHaveBeenCalled();
+      expect(mockReply.mock.calls[0][0]).toContain('own phone number');
+    });
+
+    it('uses Mini App contact sign-in flow first when an open challenge exists', async () => {
+      const mockReply = jest.fn().mockResolvedValue(undefined);
+      const mockAccountService: any = {
+        registerOrLinkFromContact: jest.fn(),
+      };
+      const emitMiniappContact = jest.fn().mockResolvedValue(1);
+
+      await handleSharedContact(
+        {
+          from: { id: 1001, language_code: 'en' },
+          message: {
+            contact: { user_id: 1001, phone_number: '+251911223344' },
+          },
+          reply: mockReply,
+        } as any,
+        mockAccountService,
+        emitMiniappContact,
+        'https://example.com',
+      );
+
+      expect(
+        mockAccountService.registerOrLinkFromContact,
+      ).not.toHaveBeenCalled();
+      expect(mockReply.mock.calls[0][0]).toContain('Return to Friends Bingo');
+    });
+
+    it('registers user directly in chat and prints Registered! Balance: 0.00 ETB', async () => {
+      const mockReply = jest.fn().mockResolvedValue(undefined);
+      const mockAccountService: any = {
+        registerOrLinkFromContact: jest.fn().mockResolvedValue({
+          outcome: 'registered',
+          balance: '0.00',
+          lockedBalance: '0.00',
+          bonusCartelaBalance: 0,
+        }),
+      };
+      const emitMiniappContact = jest.fn().mockResolvedValue(0);
+
+      await handleSharedContact(
+        {
+          from: { id: 1001, first_name: 'Abebe', language_code: 'en' },
+          message: {
+            contact: { user_id: 1001, phone_number: '+251911223344' },
+          },
+          reply: mockReply,
+        } as any,
+        mockAccountService,
+        emitMiniappContact,
+        'https://example.com',
+      );
+
+      expect(mockReply).toHaveBeenCalledTimes(2);
+      expect(mockReply.mock.calls[0][0]).toContain(
+        '✅ Registered! Balance: <b>0.00 ETB</b>',
+      );
+      expect(mockReply.mock.calls[0][1].reply_markup).toEqual({
+        remove_keyboard: true,
+      });
+      expect(
+        mockReply.mock.calls[1][1].reply_markup.inline_keyboard,
+      ).toBeDefined();
     });
   });
 });
