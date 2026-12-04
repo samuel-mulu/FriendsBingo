@@ -7,13 +7,16 @@ import {
   Prisma,
 } from '@prisma/client';
 import { DepositApprovalConfigService } from '../deposit-approval-config/deposit-approval-config.service';
-import { TelebirrReceiptFetchService } from '../deposit-approval-config/telebirr-receipt-fetch.service';
+import {
+  TelebirrReceiptFetchService,
+  TelebirrReceiptRejectedError,
+} from '../deposit-approval-config/telebirr-receipt-fetch.service';
 import { AuditLogService } from '../common/services/audit-log.service';
 import { UserActionRateLimitService } from '../common/rate-limit/user-action-rate-limit.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { RealtimeService } from '../realtime/realtime.service';
-import { VerifyEtService } from '../verify-et/verify-et.service';
+import { DepositVerifierService } from '../cheki/deposit-verifier.service';
 import { WalletService } from '../wallet/wallet.service';
 import { DepositsService } from './deposits.service';
 import { TelebirrReceiptParseStatus } from './dto/telebirr-receipt-parse-status.enum';
@@ -29,7 +32,7 @@ describe('DepositsService LOCAL telebirr', () => {
 
   function createService(options?: {
     creditWallet?: jest.Mock;
-    fetchResult?: typeof validClientReceipt | null | 'throw';
+    fetchResult?: typeof validClientReceipt | null | 'throw' | 'rejected';
   }) {
     const creditWallet =
       options?.creditWallet ?? jest.fn(async () => 'wallet-tx-1');
@@ -110,7 +113,7 @@ describe('DepositsService LOCAL telebirr', () => {
       })),
     } as unknown as WalletService;
 
-    const verifyEtService = {} as VerifyEtService;
+    const verifyEtService = {} as DepositVerifierService;
 
     const depositApprovalConfigService = {
       getMode: jest.fn(async () => DepositApprovalMode.LOCAL),
@@ -119,6 +122,9 @@ describe('DepositsService LOCAL telebirr', () => {
 
     const telebirrReceiptFetchService = {
       fetchClientReceipt: jest.fn(async () => {
+        if (options?.fetchResult === 'rejected') {
+          throw new TelebirrReceiptRejectedError('notFound');
+        }
         if (options?.fetchResult === 'throw') {
           throw new Error('VPS unreachable');
         }
@@ -185,8 +191,12 @@ describe('DepositsService LOCAL telebirr', () => {
   }
 
   it('approves and credits once from validated Flutter clientReceipt without VPS fetch', async () => {
-    const { service, creditWallet, telebirrReceiptFetchService, depositCreate } =
-      createService();
+    const {
+      service,
+      creditWallet,
+      telebirrReceiptFetchService,
+      depositCreate,
+    } = createService();
 
     const result = await service.createDeposit('user-1', {
       provider: PaymentProvider.TELEBIRR,
@@ -218,8 +228,12 @@ describe('DepositsService LOCAL telebirr', () => {
   });
 
   it('does not credit wallet from field-invalid forged client receipt', async () => {
-    const { service, creditWallet, telebirrReceiptFetchService, depositCreate } =
-      createService();
+    const {
+      service,
+      creditWallet,
+      telebirrReceiptFetchService,
+      depositCreate,
+    } = createService();
 
     await expect(
       service.createDeposit('user-1', {
@@ -242,6 +256,25 @@ describe('DepositsService LOCAL telebirr', () => {
     expect(
       (telebirrReceiptFetchService.fetchClientReceipt as jest.Mock).mock.calls,
     ).toHaveLength(0);
+  });
+
+  it('rejects as invalid when the server lookup finds the receipt is not valid', async () => {
+    const { service, creditWallet, depositCreate } = createService({
+      fetchResult: 'rejected',
+    });
+
+    await expect(
+      service.createDeposit('user-1', {
+        provider: PaymentProvider.TELEBIRR,
+        amount: '10',
+        transactionRef: 'DGS1BJ2WJ3',
+      }),
+    ).rejects.toMatchObject({
+      response: { code: 'INVALID_TRANSACTION' },
+    });
+
+    expect(creditWallet).not.toHaveBeenCalled();
+    expect(depositCreate).not.toHaveBeenCalled();
   });
 
   it('does not credit when client receipt is missing and VPS fetch fails', async () => {

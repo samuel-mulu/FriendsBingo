@@ -17,7 +17,11 @@ import {
 } from '@prisma/client';
 import { DepositApprovalConfigService } from '../deposit-approval-config/deposit-approval-config.service';
 import { DepositManualApprovalPinService } from '../deposit-manual-approval-pin/deposit-manual-approval-pin.service';
-import { TelebirrReceiptFetchService } from '../deposit-approval-config/telebirr-receipt-fetch.service';
+import {
+  TelebirrReceiptFetchService,
+  TelebirrReceiptRejectedError,
+} from '../deposit-approval-config/telebirr-receipt-fetch.service';
+import type { TelebirrClientReceiptDto } from './dto/telebirr-client-receipt.dto';
 import { validateTelebirrLocalReceipt } from '../deposit-approval-config/telebirr-local-receipt.validator';
 import { PaginationQueryDto } from '../common/dto/pagination-query.dto';
 import { AdminDepositsQueryDto } from './dto/admin-deposits-query.dto';
@@ -31,7 +35,7 @@ import { NotificationsService } from '../notifications/notifications.service';
 import { pushNotificationMessages } from '../notifications/push-notification-messages';
 import { PrismaService } from '../prisma/prisma.service';
 import { RealtimeService } from '../realtime/realtime.service';
-import { VerifyEtService } from '../verify-et/verify-et.service';
+import { DepositVerifierService } from '../cheki/deposit-verifier.service';
 import { VerifyDepositResult } from '../verify-et/verify-et.types';
 import { WalletService } from '../wallet/wallet.service';
 import {
@@ -79,7 +83,7 @@ export class DepositsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly walletService: WalletService,
-    private readonly verifyEtService: VerifyEtService,
+    private readonly depositVerifier: DepositVerifierService,
     private readonly depositApprovalConfigService: DepositApprovalConfigService,
     private readonly depositManualApprovalPinService: DepositManualApprovalPinService,
     private readonly telebirrReceiptFetchService: TelebirrReceiptFetchService,
@@ -437,7 +441,7 @@ export class DepositsService {
 
     let verification: VerifyDepositResult;
     try {
-      verification = await this.verifyEtService.verifyDeposit({
+      verification = await this.depositVerifier.verifyDeposit({
         provider: params.provider,
         reference: params.transactionRef,
         amount: params.amount.toString(),
@@ -1051,10 +1055,18 @@ export class DepositsService {
       receiptParseStatus !== TelebirrReceiptParseStatus.PARSED ||
       !clientReceipt
     ) {
-      const fetchedReceipt =
-        await this.telebirrReceiptFetchService.fetchClientReceipt(
-          params.transactionRef,
-        );
+      let fetchedReceipt: TelebirrClientReceiptDto | null;
+      try {
+        fetchedReceipt =
+          await this.telebirrReceiptFetchService.fetchClientReceipt(
+            params.transactionRef,
+          );
+      } catch (error) {
+        if (error instanceof TelebirrReceiptRejectedError) {
+          throw this.buildDepositException('INVALID_TRANSACTION');
+        }
+        throw error;
+      }
       if (fetchedReceipt) {
         clientReceipt = fetchedReceipt;
         receiptParseStatus = TelebirrReceiptParseStatus.PARSED;

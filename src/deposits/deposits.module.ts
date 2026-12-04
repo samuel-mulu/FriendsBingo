@@ -4,7 +4,7 @@ import { AuthModule } from '../auth/auth.module';
 import { NotificationsModule } from '../notifications/notifications.module';
 import { PrismaModule } from '../prisma/prisma.module';
 import { RealtimeModule } from '../realtime/realtime.module';
-import { VerifyEtModule } from '../verify-et/verify-et.module';
+import { ChekiModule } from '../cheki/cheki.module';
 import { WalletModule } from '../wallet/wallet.module';
 import { DepositApprovalConfigModule } from '../deposit-approval-config/deposit-approval-config.module';
 import { DepositManualApprovalPinModule } from '../deposit-manual-approval-pin/deposit-manual-approval-pin.module';
@@ -17,7 +17,7 @@ import { DepositsService } from './deposits.service';
     CommonModule,
     AuthModule,
     WalletModule,
-    VerifyEtModule,
+    ChekiModule,
     RealtimeModule,
     NotificationsModule,
     DepositApprovalConfigModule,

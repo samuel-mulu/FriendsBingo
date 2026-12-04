@@ -12,7 +12,7 @@ import { UserActionRateLimitService } from '../common/rate-limit/user-action-rat
 import { NotificationsService } from '../notifications/notifications.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { RealtimeService } from '../realtime/realtime.service';
-import { VerifyEtService } from '../verify-et/verify-et.service';
+import { DepositVerifierService } from '../cheki/deposit-verifier.service';
 import { WalletService } from '../wallet/wallet.service';
 import { ACTIVE_VERIFICATION_ATTEMPT_STATUSES } from './deposit-verification-attempt.constants';
 import { DepositsService } from './deposits.service';
@@ -64,7 +64,7 @@ describe('DepositsService cancelVerificationAttempt', () => {
     const service = new DepositsService(
       prisma,
       {} as WalletService,
-      {} as VerifyEtService,
+      {} as DepositVerifierService,
       {
         getMode: jest.fn(),
       } as unknown as DepositApprovalConfigService,

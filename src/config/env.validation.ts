@@ -157,7 +157,33 @@ export const envValidationSchema = Joi.object({
   TELEBIRR_RECEIVER_NAME_2: Joi.string().optional(),
   TELEBIRR_RECEIVER_PHONE_LAST4_2: Joi.string().length(4).optional(),
   TELEBIRR_PROVIDER_NAME: Joi.string().default('Telebirr'),
-  VERIFY_ET_API_KEY: Joi.string().required(),
+  // Self-hosted cheki verification service (run on an Ethiopian network so
+  // Telebirr receipts are reachable). When set it is the primary verifier.
+  CHEKI_BASE_URL: Joi.string()
+    .uri({ scheme: ['https', 'http'] })
+    .allow('')
+    .optional(),
+  CHEKI_API_KEY: Joi.string()
+    .allow('')
+    .when('CHEKI_BASE_URL', {
+      is: Joi.string().min(1).required(),
+      then: Joi.string().min(16).required(),
+      otherwise: Joi.optional(),
+    }),
+  CHEKI_TIMEOUT_MS: Joi.number().integer().min(1000).default(45000),
+  CHEKI_FALLBACK_TO_VERIFY_ET: Joi.boolean()
+    .truthy('true')
+    .falsy('false')
+    .default(true),
+  DEPOSIT_VERIFIER: Joi.string().valid('cheki', 'verify_et', '').optional(),
+  // Required unless cheki is configured (then it is only the fallback).
+  VERIFY_ET_API_KEY: Joi.string()
+    .allow('')
+    .when('CHEKI_BASE_URL', {
+      is: Joi.string().min(1).required(),
+      then: Joi.optional(),
+      otherwise: Joi.string().min(1).required(),
+    }),
   VERIFY_ET_BASE_URL: Joi.string()
     .uri({ scheme: ['https'] })
     .default('https://verify.et'),
