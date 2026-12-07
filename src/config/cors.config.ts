@@ -55,6 +55,16 @@ export function createLazyCorsOriginChecker(
   };
 }
 
+/**
+ * Browsers call the API directly with a Bearer token, so every request is
+ * preflighted. Let them cache the preflight (Chrome caps it at 2 h) instead of
+ * paying an extra OPTIONS round trip per call, and let them read Retry-After.
+ */
+export const HTTP_CORS_CACHE_OPTIONS = {
+  maxAge: 7200,
+  exposedHeaders: ['Retry-After'],
+} as const;
+
 export function resolveHttpCorsOptions(corsOrigins: string): CorsOptions {
   const allowedOrigins = parseCorsOrigins(corsOrigins);
 
@@ -62,6 +72,7 @@ export function resolveHttpCorsOptions(corsOrigins: string): CorsOptions {
     return {
       origin: true,
       credentials: true,
+      ...HTTP_CORS_CACHE_OPTIONS,
     };
   }
 
@@ -72,12 +83,14 @@ export function resolveHttpCorsOptions(corsOrigins: string): CorsOptions {
     return {
       origin: createLazyCorsOriginChecker(() => corsOrigins),
       credentials: true,
+      ...HTTP_CORS_CACHE_OPTIONS,
     };
   }
 
   return {
     origin: allowedOrigins,
     credentials: true,
+    ...HTTP_CORS_CACHE_OPTIONS,
   };
 }
 

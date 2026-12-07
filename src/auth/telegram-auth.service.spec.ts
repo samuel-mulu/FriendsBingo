@@ -114,4 +114,25 @@ describe('TelegramAuthService', () => {
       );
     });
   });
+
+  describe('saveVerifiedContactOnChallenge', () => {
+    it('stores verifiedPhone and extends near-expiry challenges to at least 5 minutes', async () => {
+      updateMany.mockResolvedValue({ count: 1 });
+      const nearExpiry = new Date(Date.now() + 30_000);
+      const next = await service.saveVerifiedContactOnChallenge(
+        'c1',
+        '251912345678',
+        nearExpiry,
+      );
+      expect(next.getTime()).toBeGreaterThanOrEqual(Date.now() + 4 * 60_000);
+      expect(updateMany).toHaveBeenCalledWith({
+        where: { id: 'c1', consumedAt: null },
+        data: {
+          verifiedPhone: '251912345678',
+          phoneVerifiedAt: expect.any(Date),
+          expiresAt: next,
+        },
+      });
+    });
+  });
 });

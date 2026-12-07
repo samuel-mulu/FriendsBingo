@@ -1,9 +1,25 @@
 import { InlineKeyboard, Keyboard } from 'grammy';
 import { BOT_CALLBACK_QUERIES } from '../telegram.constants';
 import {
+  buildMiniappPathUrl,
   buildMiniappStartUrl,
   type TelegramBotLang,
 } from '../telegram-formatting.util';
+
+/**
+ * The Play button opens `/play` directly. The site root costs two redirects
+ * (`/` -> `/{locale}` -> `/{locale}/play`) before the first byte of the app;
+ * `/play` costs one, and the Mini App still picks the user's saved locale.
+ */
+export function miniappPlayUrl(
+  miniappUrl: string,
+  startParam?: string,
+): string {
+  return buildMiniappStartUrl(
+    buildMiniappPathUrl(miniappUrl, '/play'),
+    startParam,
+  );
+}
 
 /** Inline keyboard with just the Play Friends Bingo launcher button. */
 export function getPlayKeyboard(
@@ -16,7 +32,7 @@ export function getPlayKeyboard(
     lang === 'am' ? '🎮 ፍሬንድስ ቢንጎን ክፈት' : '🎮 Play Friends Bingo';
 
   if (miniappUrl) {
-    keyboard.webApp(playLabel, buildMiniappStartUrl(miniappUrl, startParam));
+    keyboard.webApp(playLabel, miniappPlayUrl(miniappUrl, startParam));
   } else {
     keyboard.text(playLabel, BOT_CALLBACK_QUERIES.PLAY);
   }

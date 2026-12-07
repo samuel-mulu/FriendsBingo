@@ -988,11 +988,28 @@ export class AuthService {
       challenge.telegramId,
       phoneNumber,
     );
+
+    const needsPassword = !existingByPhone || !existingByPhone.password;
+    if (needsPassword && !dto.password) {
+      const expiresAt =
+        await this.telegramAuthService.saveVerifiedContactOnChallenge(
+          challenge.id,
+          phoneNumber,
+          challenge.expiresAt,
+        );
+      return {
+        status: 'needs_password' as const,
+        ticket: dto.ticket,
+        expiresAt,
+      };
+    }
+
     return this.linkOrCreateTelegramUser(
       challenge,
       phoneNumber,
       existingByPhone,
       dto,
+      needsPassword ? dto.password : undefined,
     );
   }
 
@@ -1071,9 +1088,14 @@ export class AuthService {
     dto: { deviceId?: string } & Parameters<
       AuthService['extractDeviceMeta']
     >[0],
+    password?: string,
   ) {
     const deviceId = dto.deviceId?.trim() || null;
     const deviceMeta = this.extractDeviceMeta(dto);
+    const shouldSetPassword =
+      Boolean(password) && (!existingByPhone || !existingByPhone.password);
+    const passwordHash =
+      shouldSetPassword && password ? await bcrypt.hash(password, 10) : null;
 
     if (existingByPhone) {
       const linkedUser = await this.prisma.$transaction(async (tx) => {
@@ -1084,6 +1106,9 @@ export class AuthService {
             telegramId: challenge.telegramId,
             telegramUsername: challenge.telegramUsername,
             telegramFirstName: challenge.firstName,
+            ...(passwordHash && !existingByPhone.password
+              ? { password: passwordHash }
+              : {}),
           },
           select: loginUserSelect,
         });
@@ -1127,7 +1152,7 @@ export class AuthService {
           data: {
             fullName,
             phoneNumber,
-            password: null,
+            password: passwordHash,
             telegramId: challenge.telegramId,
             telegramUsername: challenge.telegramUsername,
             telegramFirstName: challenge.firstName,

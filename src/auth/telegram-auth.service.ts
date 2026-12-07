@@ -301,6 +301,33 @@ export class TelegramAuthService {
     return count;
   }
 
+  /**
+   * Persist the Telegram-verified phone onto an open challenge when the user
+   * must complete one more step (creating a password) before the ticket is consumed.
+   */
+  async saveVerifiedContactOnChallenge(
+    challengeId: string,
+    phoneNumber: string,
+    currentExpiresAt: Date,
+  ): Promise<Date> {
+    const minExpiresAt = new Date(Date.now() + 5 * 60_000);
+    const nextExpiresAt =
+      currentExpiresAt.getTime() < minExpiresAt.getTime()
+        ? minExpiresAt
+        : currentExpiresAt;
+
+    await this.prisma.telegramAuthChallenge.updateMany({
+      where: { id: challengeId, consumedAt: null },
+      data: {
+        verifiedPhone: phoneNumber,
+        phoneVerifiedAt: new Date(),
+        expiresAt: nextExpiresAt,
+      },
+    });
+
+    return nextExpiresAt;
+  }
+
   buildFullName(firstName: string | null, lastName: string | null): string {
     const name = [firstName, lastName].filter(Boolean).join(' ').trim();
     if (name.length >= 3) {

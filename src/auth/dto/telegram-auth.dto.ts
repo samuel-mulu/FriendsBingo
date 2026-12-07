@@ -7,6 +7,7 @@ import {
   IsString,
   MaxLength,
   Min,
+  MinLength,
   ValidateNested,
 } from 'class-validator';
 import { DeviceMetaDto } from './device-meta.dto';
@@ -126,6 +127,19 @@ export class TelegramCompleteContactDto extends DeviceMetaDto {
   @IsOptional()
   @MaxLength(4096)
   contactResponse?: string;
+
+  @ApiPropertyOptional({
+    example: 'securePass1',
+    minLength: 6,
+    maxLength: 72,
+    description:
+      'Password to set when creating a new account or linking a password-less account.',
+  })
+  @IsString()
+  @IsOptional()
+  @MinLength(6)
+  @MaxLength(72)
+  password?: string;
 
   @ApiPropertyOptional()
   @IsString()

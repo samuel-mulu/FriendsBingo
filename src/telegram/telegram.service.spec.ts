@@ -124,7 +124,7 @@ describe('Telegram Bot Commands & Launcher', () => {
       expect(inlineKeyboard.length).toBe(3);
       expect(inlineKeyboard[0][0].text).toBe('🎮 Play Friends Bingo');
       expect((inlineKeyboard[0][0] as any).web_app?.url).toBe(
-        'https://example.com/?startapp=ref123',
+        'https://example.com/play?startapp=ref123',
       );
       expect((inlineKeyboard[1][0] as any).callback_data).toBe(
         BOT_CALLBACK_QUERIES.REGISTER,
