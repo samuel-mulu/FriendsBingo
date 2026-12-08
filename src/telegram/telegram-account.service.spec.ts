@@ -1,4 +1,4 @@
-import { UserStatus } from '@prisma/client';
+import { Prisma, UserStatus } from '@prisma/client';
 import { TelegramAccountService } from './telegram-account.service';
 
 describe('TelegramAccountService', () => {
@@ -18,35 +18,46 @@ describe('TelegramAccountService', () => {
         findUnique: jest.fn(),
         findFirst: jest.fn(),
       },
-      bigGameTicketBalance: {
-        aggregate: jest.fn().mockResolvedValue({ _sum: { balance: 0 } }),
-      },
       $transaction: jest.fn(
         async (cb: (client: typeof tx) => Promise<unknown>) => cb(tx),
       ),
     };
-    return { prisma, tx };
+    const bigGameTicketService = {
+      getWalletTicketFields: jest.fn().mockResolvedValue({
+        bigGameTicketBalance: 0,
+        bigGameTicketSlotId: null,
+        bigGameName: null,
+      }),
+    };
+    return { prisma, tx, bigGameTicketService };
   }
 
   describe('getBalanceByTelegramId', () => {
     it('returns null when no user is linked to the Telegram ID', async () => {
-      const { prisma } = createMockPrisma();
+      const { prisma, bigGameTicketService } = createMockPrisma();
       prisma.user.findUnique.mockResolvedValue(null);
-      const service = new TelegramAccountService(prisma as never);
+      const service = new TelegramAccountService(
+        prisma as never,
+        bigGameTicketService as never,
+      );
 
       await expect(service.getBalanceByTelegramId('1001')).resolves.toBeNull();
     });
 
     it('returns BLOCKED status when the user account is blocked', async () => {
-      const { prisma } = createMockPrisma();
+      const { prisma, bigGameTicketService } = createMockPrisma();
       prisma.user.findUnique.mockResolvedValue({
         id: 'u1',
         fullName: 'Test User',
+        phoneNumber: '251911223344',
         status: UserStatus.BLOCKED,
         blockReason: 'Violation',
         wallet: null,
       });
-      const service = new TelegramAccountService(prisma as never);
+      const service = new TelegramAccountService(
+        prisma as never,
+        bigGameTicketService as never,
+      );
 
       await expect(service.getBalanceByTelegramId('1001')).resolves.toEqual({
         status: 'BLOCKED',
@@ -54,39 +65,80 @@ describe('TelegramAccountService', () => {
       });
     });
 
-    it('returns formatted wallet and Big Game ticket balances for active user', async () => {
-      const { prisma } = createMockPrisma();
+    it('returns formatted wallet, totalBalance, maskedPhone, and active Big Game tickets via BigGameTicketService', async () => {
+      const { prisma, bigGameTicketService } = createMockPrisma();
       prisma.user.findUnique.mockResolvedValue({
         id: 'u1',
         fullName: 'Abebe',
+        phoneNumber: '251911223344',
         status: UserStatus.ACTIVE,
         blockReason: null,
         wallet: {
-          balance: '150.5',
-          lockedBalance: '25',
+          balance: new Prisma.Decimal('150.5'),
+          lockedBalance: new Prisma.Decimal('25'),
           bonusCartelaBalance: 2,
         },
       });
-      prisma.bigGameTicketBalance.aggregate.mockResolvedValue({
-        _sum: { balance: 3 },
+      bigGameTicketService.getWalletTicketFields.mockResolvedValue({
+        bigGameTicketBalance: 3,
+        bigGameTicketSlotId: 'slot-1',
+        bigGameName: 'Weekend Big Game',
       });
-      const service = new TelegramAccountService(prisma as never);
+      const service = new TelegramAccountService(
+        prisma as never,
+        bigGameTicketService as never,
+      );
 
       await expect(service.getBalanceByTelegramId('1001')).resolves.toEqual({
         status: 'ACTIVE',
         fullName: 'Abebe',
+        maskedPhone: '0911******',
         balance: '150.50',
         lockedBalance: '25.00',
+        totalBalance: '175.50',
         bonusCartelaBalance: 2,
         bigGameTickets: 3,
+      });
+      expect(bigGameTicketService.getWalletTicketFields).toHaveBeenCalledWith(
+        'u1',
+      );
+    });
+
+    it('falls back to 0.00 balances when wallet row is missing for an active user', async () => {
+      const { prisma, bigGameTicketService } = createMockPrisma();
+      prisma.user.findUnique.mockResolvedValue({
+        id: 'u2',
+        fullName: 'No Wallet',
+        phoneNumber: '251922334455',
+        status: UserStatus.ACTIVE,
+        blockReason: null,
+        wallet: null,
+      });
+      const service = new TelegramAccountService(
+        prisma as never,
+        bigGameTicketService as never,
+      );
+
+      await expect(service.getBalanceByTelegramId('1002')).resolves.toEqual({
+        status: 'ACTIVE',
+        fullName: 'No Wallet',
+        maskedPhone: '0922******',
+        balance: '0.00',
+        lockedBalance: '0.00',
+        totalBalance: '0.00',
+        bonusCartelaBalance: 0,
+        bigGameTickets: 0,
       });
     });
   });
 
   describe('registerOrLinkFromContact', () => {
     it('rejects non-Ethio-Telecom phone numbers', async () => {
-      const { prisma } = createMockPrisma();
-      const service = new TelegramAccountService(prisma as never);
+      const { prisma, bigGameTicketService } = createMockPrisma();
+      const service = new TelegramAccountService(
+        prisma as never,
+        bigGameTicketService as never,
+      );
 
       const res = await service.registerOrLinkFromContact({
         telegramId: '1001',
@@ -99,7 +151,7 @@ describe('TelegramAccountService', () => {
     });
 
     it('returns already_registered with current balance when telegramId exists', async () => {
-      const { prisma } = createMockPrisma();
+      const { prisma, bigGameTicketService } = createMockPrisma();
       prisma.user.findUnique.mockResolvedValue({
         id: 'u1',
         status: UserStatus.ACTIVE,
@@ -110,7 +162,10 @@ describe('TelegramAccountService', () => {
           bonusCartelaBalance: 1,
         },
       });
-      const service = new TelegramAccountService(prisma as never);
+      const service = new TelegramAccountService(
+        prisma as never,
+        bigGameTicketService as never,
+      );
 
       const res = await service.registerOrLinkFromContact({
         telegramId: '1001',
@@ -127,7 +182,7 @@ describe('TelegramAccountService', () => {
     });
 
     it('links an existing phone account when telegramId is not set yet', async () => {
-      const { prisma, tx } = createMockPrisma();
+      const { prisma, tx, bigGameTicketService } = createMockPrisma();
       prisma.user.findUnique.mockResolvedValue(null);
       prisma.user.findFirst.mockResolvedValue({
         id: 'u-phone',
@@ -141,7 +196,10 @@ describe('TelegramAccountService', () => {
         },
       });
       tx.user.update.mockResolvedValue({});
-      const service = new TelegramAccountService(prisma as never);
+      const service = new TelegramAccountService(
+        prisma as never,
+        bigGameTicketService as never,
+      );
 
       const res = await service.registerOrLinkFromContact({
         telegramId: '1001',
@@ -167,7 +225,7 @@ describe('TelegramAccountService', () => {
     });
 
     it('returns phone_taken when phone belongs to another Telegram user', async () => {
-      const { prisma } = createMockPrisma();
+      const { prisma, bigGameTicketService } = createMockPrisma();
       prisma.user.findUnique.mockResolvedValue(null);
       prisma.user.findFirst.mockResolvedValue({
         id: 'u-other',
@@ -176,7 +234,10 @@ describe('TelegramAccountService', () => {
         telegramId: '9999',
         wallet: null,
       });
-      const service = new TelegramAccountService(prisma as never);
+      const service = new TelegramAccountService(
+        prisma as never,
+        bigGameTicketService as never,
+      );
 
       const res = await service.registerOrLinkFromContact({
         telegramId: '1001',
@@ -188,7 +249,7 @@ describe('TelegramAccountService', () => {
     });
 
     it('creates a new user and 0.00 ETB wallet when unregistered', async () => {
-      const { prisma, tx } = createMockPrisma();
+      const { prisma, tx, bigGameTicketService } = createMockPrisma();
       prisma.user.findUnique.mockResolvedValue(null);
       prisma.user.findFirst.mockResolvedValue(null);
       tx.user.create.mockResolvedValue({ id: 'u-new' });
@@ -197,7 +258,10 @@ describe('TelegramAccountService', () => {
         lockedBalance: '0',
         bonusCartelaBalance: 0,
       });
-      const service = new TelegramAccountService(prisma as never);
+      const service = new TelegramAccountService(
+        prisma as never,
+        bigGameTicketService as never,
+      );
 
       const res = await service.registerOrLinkFromContact({
         telegramId: '1001',

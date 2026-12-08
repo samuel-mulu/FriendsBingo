@@ -265,14 +265,16 @@ describe('Telegram Bot Commands & Launcher', () => {
       expect(options.reply_markup?.keyboard[0][0].request_contact).toBe(true);
     });
 
-    it('prints balance details for active registered user', async () => {
+    it('prints balance details, masked phone, and total balance for active registered user', async () => {
       const mockReply = jest.fn().mockResolvedValue(undefined);
       const mockAccountService: any = {
         getBalanceByTelegramId: jest.fn().mockResolvedValue({
           status: 'ACTIVE',
-          fullName: 'Abebe',
+          fullName: 'Abebe <Admin>',
+          maskedPhone: '0911******',
           balance: '250.00',
           lockedBalance: '50.00',
+          totalBalance: '300.00',
           bonusCartelaBalance: 2,
           bigGameTickets: 1,
         }),
@@ -288,8 +290,11 @@ describe('Telegram Bot Commands & Launcher', () => {
       );
 
       const [text, options] = mockReply.mock.calls[0];
+      expect(text).toContain('Abebe &lt;Admin&gt;');
+      expect(text).toContain('0911******');
       expect(text).toContain('250.00 ETB');
       expect(text).toContain('50.00 ETB');
+      expect(text).toContain('300.00 ETB');
       expect(text).toContain('2');
       expect(options.reply_markup?.inline_keyboard).toBeDefined();
     });

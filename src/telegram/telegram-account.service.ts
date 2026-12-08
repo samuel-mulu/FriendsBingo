@@ -1,8 +1,10 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { GameStatus, Prisma, UserStatus } from '@prisma/client';
+import { Prisma, UserStatus } from '@prisma/client';
+import { BigGameTicketService } from '../games/big-game-ticket.service';
 import { PrismaService } from '../prisma/prisma.service';
 import {
   ethiopianPhoneLookupVariants,
+  maskEthiopianPhone,
   normalizeEthiopianPhone,
 } from '../common/utils/phone.util';
 
@@ -11,8 +13,10 @@ export type TelegramBalanceResult =
   | {
       status: 'ACTIVE';
       fullName: string;
+      maskedPhone: string;
       balance: string;
       lockedBalance: string;
+      totalBalance: string;
       bonusCartelaBalance: number;
       bigGameTickets: number;
     };
@@ -38,11 +42,21 @@ export type TelegramContactRegistrationResult =
 
 const ETHIO_TELECOM_PHONE_PATTERN = /^2519\d{8}$/;
 
+function toDecimal(
+  value: Prisma.Decimal | string | number | null | undefined,
+): Prisma.Decimal {
+  if (value instanceof Prisma.Decimal) return value;
+  try {
+    return new Prisma.Decimal(value ?? 0);
+  } catch {
+    return new Prisma.Decimal(0);
+  }
+}
+
 function formatMoney(
   value: Prisma.Decimal | string | number | null | undefined,
 ): string {
-  const num = Number(value ?? 0);
-  return Number.isFinite(num) ? num.toFixed(2) : '0.00';
+  return toDecimal(value).toFixed(2);
 }
 
 function buildDisplayName(
@@ -66,7 +80,10 @@ function buildDisplayName(
 export class TelegramAccountService {
   private readonly logger = new Logger(TelegramAccountService.name);
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly bigGameTicketService: BigGameTicketService,
+  ) {}
 
   async getBalanceByTelegramId(
     telegramId: string,
@@ -76,6 +93,7 @@ export class TelegramAccountService {
       select: {
         id: true,
         fullName: true,
+        phoneNumber: true,
         status: true,
         blockReason: true,
         wallet: {
@@ -93,30 +111,27 @@ export class TelegramAccountService {
       return { status: 'BLOCKED', blockReason: user.blockReason };
     }
 
-    const ticketSum = await this.prisma.bigGameTicketBalance.aggregate({
-      where: {
-        userId: user.id,
-        balance: { gt: 0 },
-        gameSlot: {
-          status: {
-            notIn: [
-              GameStatus.FINISHED,
-              GameStatus.NO_WINNER,
-              GameStatus.CANCELLED,
-            ],
-          },
-        },
-      },
-      _sum: { balance: true },
-    });
+    if (!user.wallet) {
+      this.logger.warn(
+        `Active Telegram user id=${user.id} is missing a wallet row`,
+      );
+    }
+
+    const ticketFields = await this.bigGameTicketService.getWalletTicketFields(
+      user.id,
+    );
+    const availableDecimal = toDecimal(user.wallet?.balance);
+    const lockedDecimal = toDecimal(user.wallet?.lockedBalance);
 
     return {
       status: 'ACTIVE',
       fullName: user.fullName,
-      balance: formatMoney(user.wallet?.balance),
-      lockedBalance: formatMoney(user.wallet?.lockedBalance),
+      maskedPhone: maskEthiopianPhone(user.phoneNumber),
+      balance: availableDecimal.toFixed(2),
+      lockedBalance: lockedDecimal.toFixed(2),
+      totalBalance: availableDecimal.plus(lockedDecimal).toFixed(2),
       bonusCartelaBalance: user.wallet?.bonusCartelaBalance ?? 0,
-      bigGameTickets: ticketSum._sum.balance ?? 0,
+      bigGameTickets: ticketFields.bigGameTicketBalance,
     };
   }
 

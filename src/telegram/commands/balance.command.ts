@@ -1,7 +1,10 @@
 import { Context } from 'grammy';
 import type { TelegramAccountService } from '../telegram-account.service';
 import { getPlayKeyboard } from '../keyboards/main-menu.keyboard';
-import { resolveTelegramBotLang } from '../telegram-formatting.util';
+import {
+  escapeTelegramHtml,
+  resolveTelegramBotLang,
+} from '../telegram-formatting.util';
 import { promptShareContact, replyBlockedUser } from './register.command';
 
 export async function handleBalanceCommand(
@@ -28,15 +31,20 @@ export async function handleBalanceCommand(
     return;
   }
 
+  const safeName = escapeTelegramHtml(account.fullName);
+  const safePhone = escapeTelegramHtml(account.maskedPhone);
+
   const lines: string[] =
     lang === 'am'
       ? [
           '💰 <b>የእኔ ቀሪ ሂሳብ</b>',
+          `👤 ${safeName} (${safePhone})`,
           '',
           `• የሚገኝ ቀሪ ሂሳብ: <b>${account.balance} ETB</b>`,
         ]
       : [
           '💰 <b>My Balance</b>',
+          `👤 ${safeName} (${safePhone})`,
           '',
           `• Available Balance: <b>${account.balance} ETB</b>`,
         ];
@@ -46,6 +54,11 @@ export async function handleBalanceCommand(
       lang === 'am'
         ? `• የታገደ (በማውጣት ላይ): <b>${account.lockedBalance} ETB</b>`
         : `• Locked (Pending Withdrawal): <b>${account.lockedBalance} ETB</b>`,
+    );
+    lines.push(
+      lang === 'am'
+        ? `• ጠቅላላ ቀሪ ሂሳብ: <b>${account.totalBalance} ETB</b>`
+        : `• Total Balance: <b>${account.totalBalance} ETB</b>`,
     );
   }
 
