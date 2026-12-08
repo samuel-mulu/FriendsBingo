@@ -557,14 +557,16 @@ async function buildChainRoundPauseWinnerResults(
     if (!claim.checkedAt) {
       continue;
     }
-    // Chain cartelas can have VALID claims from earlier rounds. Always keep the
-    // latest claim so finished-summary green lines use this round's active ball.
-    claimCheckedAtByCartelaId.set(claim.gameCartelaId, claim.checkedAt);
-    if (claim.winningBallLetter != null && claim.winningBallNumber != null) {
-      winningBallByCartelaId.set(claim.gameCartelaId, {
-        letter: claim.winningBallLetter,
-        number: claim.winningBallNumber,
-      });
+    // `claims` is ordered newest-first; keep only each winner's latest claim so
+    // an older round's VALID claim on the same chain cartela never overwrites it.
+    if (!claimCheckedAtByCartelaId.has(claim.gameCartelaId)) {
+      claimCheckedAtByCartelaId.set(claim.gameCartelaId, claim.checkedAt);
+      if (claim.winningBallLetter != null && claim.winningBallNumber != null) {
+        winningBallByCartelaId.set(claim.gameCartelaId, {
+          letter: claim.winningBallLetter,
+          number: claim.winningBallNumber,
+        });
+      }
     }
   }
 

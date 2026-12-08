@@ -1,12 +1,16 @@
 import { Context } from 'grammy';
 import { getPlayKeyboard } from '../keyboards/main-menu.keyboard';
-import { resolveTelegramBotLang } from '../telegram-formatting.util';
+import {
+  resolveTelegramBotLang,
+  type TelegramBotLang,
+} from '../telegram-formatting.util';
 
 export async function handleInstructionsCommand(
   ctx: Context,
   miniappUrl?: string,
+  preferredLang?: TelegramBotLang,
 ): Promise<void> {
-  const lang = resolveTelegramBotLang(ctx.from?.language_code);
+  const lang = preferredLang ?? resolveTelegramBotLang(undefined);
 
   const text =
     lang === 'am'

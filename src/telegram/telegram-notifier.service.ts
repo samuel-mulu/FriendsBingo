@@ -1,9 +1,10 @@
-import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
+import { Injectable, Logger, OnModuleInit, Optional } from '@nestjs/common';
 import { UserStatus } from '@prisma/client';
 import { GrammyError } from 'grammy';
 import { PrismaService } from '../prisma/prisma.service';
 import type { AppPushNotificationPayload } from '../notifications/types/push-category.type';
 import { mapWithConcurrency } from '../notifications/utils/map-with-concurrency';
+import { TelegramAccountService } from './telegram-account.service';
 import { mapPushRouteToMiniappPath } from './telegram-deeplink.util';
 import { escapeTelegramHtml } from './telegram-formatting.util';
 import { TelegramService } from './telegram.service';
@@ -12,7 +13,9 @@ import { TelegramService } from './telegram.service';
 const SEND_CONCURRENCY = 15;
 const MAX_RETRY_AFTER_SECONDS = 30;
 const DEFAULT_BROADCAST_BATCH_SIZE = 500;
-const OPEN_BUTTON_LABEL = '🎮 Open Friends Bingo';
+const UNBLOCK_CLEAR_COOLDOWN_MS = 60_000;
+const OPEN_BUTTON_LABEL_AM = '🎮 ፍሬንድስ ቢንጎን ክፈት';
+const OPEN_BUTTON_LABEL_EN = '🎮 Open Friends Bingo';
 
 export type TelegramNotifyPayload = Pick<
   AppPushNotificationPayload,
@@ -55,10 +58,12 @@ type TelegramRecipient = { id: string; telegramId: string | null };
 @Injectable()
 export class TelegramNotifierService implements OnModuleInit {
   private readonly logger = new Logger(TelegramNotifierService.name);
+  private readonly recentUnblockedAt = new Map<string, number>();
 
   constructor(
     private readonly prisma: PrismaService,
     private readonly telegramService: TelegramService,
+    @Optional() private readonly telegramAccountService?: TelegramAccountService,
   ) {}
 
   onModuleInit(): void {
@@ -165,12 +170,23 @@ export class TelegramNotifierService implements OnModuleInit {
 
   /** Called when a player interacts with the bot again (sending a message implies they unblocked it). */
   async clearBlockedFlag(telegramId: string): Promise<void> {
+    const now = Date.now();
+    const lastClearedAt = this.recentUnblockedAt.get(telegramId);
+    if (lastClearedAt && now - lastClearedAt < UNBLOCK_CLEAR_COOLDOWN_MS) {
+      return;
+    }
+    if (this.recentUnblockedAt.size >= 10_000) {
+      this.recentUnblockedAt.clear();
+    }
+    this.recentUnblockedAt.set(telegramId, now);
+
     try {
       await this.prisma.user.updateMany({
         where: { telegramId, telegramNotificationsBlockedAt: { not: null } },
         data: { telegramNotificationsBlockedAt: null },
       });
     } catch (error) {
+      this.recentUnblockedAt.delete(telegramId);
       this.logger.warn(
         `Failed to clear Telegram blocked flag: ${(error as Error).message}`,
       );
@@ -186,21 +202,37 @@ export class TelegramNotifierService implements OnModuleInit {
     const url = this.telegramService.buildMiniappUrl(
       mapPushRouteToMiniappPath(payload.route),
     );
-    const buttonLabel = options?.buttonLabel?.trim() || OPEN_BUTTON_LABEL;
+    const explicitButtonLabel = options?.buttonLabel?.trim();
+    const langMap =
+      !explicitButtonLabel && this.telegramAccountService
+        ? await this.telegramAccountService.getBotLanguageMap(
+            recipients
+              .map((r) => r.telegramId)
+              .filter((id): id is string => Boolean(id)),
+          )
+        : undefined;
 
     const outcomes = await mapWithConcurrency(
       recipients,
       SEND_CONCURRENCY,
-      async (recipient) => ({
-        userId: recipient.id,
-        outcome: await this.sendWithRetry(
-          recipient.id,
-          recipient.telegramId as string,
-          text,
-          url,
-          buttonLabel,
-        ),
-      }),
+      async (recipient) => {
+        const chatId = recipient.telegramId as string;
+        const recipientLabel =
+          explicitButtonLabel ||
+          (langMap?.get(chatId) === 'en'
+            ? OPEN_BUTTON_LABEL_EN
+            : OPEN_BUTTON_LABEL_AM);
+        return {
+          userId: recipient.id,
+          outcome: await this.sendWithRetry(
+            recipient.id,
+            chatId,
+            text,
+            url,
+            recipientLabel,
+          ),
+        };
+      },
     );
 
     const summary: TelegramNotifySummary = {
@@ -249,6 +281,7 @@ export class TelegramNotifierService implements OnModuleInit {
     } catch (error) {
       if (error instanceof GrammyError) {
         if (error.error_code === 403) {
+          this.recentUnblockedAt.delete(chatId);
           await this.markBlocked(userId);
           return 'blocked';
         }

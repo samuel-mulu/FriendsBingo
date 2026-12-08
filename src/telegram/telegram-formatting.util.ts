@@ -56,9 +56,46 @@ export function buildMiniappPathUrl(
 
 export type TelegramBotLang = 'en' | 'am';
 
-/** Resolve supported bot display language from a Telegram language_code. */
-export function resolveTelegramBotLang(languageCode?: string): TelegramBotLang {
-  return languageCode?.toLowerCase().startsWith('am') ? 'am' : 'en';
+export const DEFAULT_TELEGRAM_BOT_LANG: TelegramBotLang = 'am';
+
+/**
+ * Resolve bot display language from an explicitly chosen user preference.
+ * Falls back to Amharic ('am') whenever no preference has been set.
+ */
+export function resolveTelegramBotLang(
+  preferredLang?: string | null,
+): TelegramBotLang {
+  const normalized = preferredLang?.trim().toLowerCase();
+  if (normalized === 'en' || normalized?.startsWith('en-') || normalized?.startsWith('en_')) {
+    return 'en';
+  }
+  return DEFAULT_TELEGRAM_BOT_LANG;
+}
+
+/** Parse explicit `/language` command argument into a supported bot language. */
+export function parseTelegramBotLangInput(
+  input?: string | null,
+): TelegramBotLang | null {
+  const normalized = input?.trim().toLowerCase();
+  if (!normalized) return null;
+  if (
+    normalized === 'am' ||
+    normalized === 'amh' ||
+    normalized === 'amharic' ||
+    normalized === 'አማ' ||
+    normalized === 'አማርኛ'
+  ) {
+    return 'am';
+  }
+  if (
+    normalized === 'en' ||
+    normalized === 'eng' ||
+    normalized === 'english' ||
+    normalized === 'እንግሊዝኛ'
+  ) {
+    return 'en';
+  }
+  return null;
 }
 
 /**

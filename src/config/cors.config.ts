@@ -63,7 +63,7 @@ export function createLazyCorsOriginChecker(
 export const HTTP_CORS_CACHE_OPTIONS = {
   maxAge: 7200,
   exposedHeaders: ['Retry-After'],
-} as const;
+} satisfies CorsOptions;
 
 export function resolveHttpCorsOptions(corsOrigins: string): CorsOptions {
   const allowedOrigins = parseCorsOrigins(corsOrigins);

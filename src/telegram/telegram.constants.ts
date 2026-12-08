@@ -9,26 +9,31 @@ export const BOT_CALLBACK_QUERIES = {
   REGISTER: 'cmd_register',
   BALANCE: 'cmd_balance',
   INSTRUCTIONS: 'cmd_instructions',
+  LANGUAGE: 'cmd_language',
+  SET_LANGUAGE_AM: 'lang_am',
+  SET_LANGUAGE_EN: 'lang_en',
 } as const;
 
 /**
  * Bot commands registered with Telegram Bot API (English).
- * Exposes only play, balance, instructions, and register.
+ * Exposes play, balance, instructions, register, and language.
  */
 export const TELEGRAM_BOT_COMMANDS_EN = [
   { command: 'play', description: 'Play 🎮' },
   { command: 'balance', description: 'My balance' },
   { command: 'instructions', description: 'Instruction' },
   { command: 'register', description: 'Register' },
+  { command: 'language', description: 'Language (ቋንቋ)' },
 ] as const;
 
 /**
  * Bot commands registered with Telegram Bot API (Amharic).
- * Exposes only play, balance, instructions, and register.
+ * Exposes play, balance, instructions, register, and language.
  */
 export const TELEGRAM_BOT_COMMANDS_AM = [
   { command: 'play', description: 'ተጫወት 🎮' },
   { command: 'balance', description: 'የእኔ ቀሪ ሂሳብ' },
   { command: 'instructions', description: 'መመሪያ' },
   { command: 'register', description: 'ተመዝገብ' },
+  { command: 'language', description: 'ቋንቋ / Language' },
 ] as const;

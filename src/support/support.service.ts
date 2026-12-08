@@ -266,7 +266,7 @@ export class SupportService {
     void this.telegramNotifier
       .notifyUsers([userId], {
         category: 'SYSTEM',
-        title: 'Support replied to your message',
+        title: 'የድጋፍ ቡድኑ ለመልእክትዎ ምላሽ ሰጥቷል',
         body: preview,
         route: '/support',
       })

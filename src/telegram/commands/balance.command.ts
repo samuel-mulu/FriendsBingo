@@ -4,6 +4,7 @@ import { getPlayKeyboard } from '../keyboards/main-menu.keyboard';
 import {
   escapeTelegramHtml,
   resolveTelegramBotLang,
+  type TelegramBotLang,
 } from '../telegram-formatting.util';
 import { promptShareContact, replyBlockedUser } from './register.command';
 
@@ -11,8 +12,9 @@ export async function handleBalanceCommand(
   ctx: Context,
   accountService: TelegramAccountService,
   miniappUrl?: string,
+  preferredLang?: TelegramBotLang,
 ): Promise<void> {
-  const lang = resolveTelegramBotLang(ctx.from?.language_code);
+  const lang = preferredLang ?? resolveTelegramBotLang(undefined);
   const fromId = ctx.from?.id;
 
   if (!fromId) {

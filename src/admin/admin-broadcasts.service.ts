@@ -314,7 +314,7 @@ export class AdminBroadcastsService {
           body: broadcast.body,
           route: isForced ? '/games' : '/notifications',
         },
-        { buttonLabel: '📢 View Notice' },
+        { buttonLabel: '📢 ማስታወቂያውን ይመልከቱ' },
       );
     } catch (error) {
       this.logger.warn(

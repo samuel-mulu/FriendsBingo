@@ -77,15 +77,14 @@ export class TelegramController {
       return { ok: true };
     }
 
-    try {
-      await this.telegramService.handleWebhookUpdate(update);
-    } catch (err: any) {
+    // Dispatch update without blocking the HTTP 200 response so Telegram never
+    // serializes or times out subsequent updates behind DB / reply I/O.
+    void this.telegramService.handleWebhookUpdate(update).catch((err: any) => {
       this.logger.error(
-        `Error processing webhook update: ${err?.message}`,
+        `Error processing webhook update ${update?.update_id ?? 'unknown'}: ${err?.message}`,
         err?.stack,
       );
-      // Return ok: true so Telegram does not indefinitely retry errored updates
-    }
+    });
 
     return { ok: true };
   }

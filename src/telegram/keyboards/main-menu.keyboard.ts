@@ -3,6 +3,7 @@ import { BOT_CALLBACK_QUERIES } from '../telegram.constants';
 import {
   buildMiniappPathUrl,
   buildMiniappStartUrl,
+  DEFAULT_TELEGRAM_BOT_LANG,
   type TelegramBotLang,
 } from '../telegram-formatting.util';
 
@@ -25,7 +26,7 @@ export function miniappPlayUrl(
 export function getPlayKeyboard(
   miniappUrl?: string,
   startParam?: string,
-  lang: TelegramBotLang = 'en',
+  lang: TelegramBotLang = DEFAULT_TELEGRAM_BOT_LANG,
 ): InlineKeyboard {
   const keyboard = new InlineKeyboard();
   const playLabel =
@@ -41,13 +42,13 @@ export function getPlayKeyboard(
 }
 
 /**
- * Returns the 4-option inline keyboard (Play, Register, Balance, Instructions)
+ * Returns the main inline menu keyboard (Play, Register, Balance, Instructions, Language)
  * shown on `/start` and menu interactions.
  */
 export function getMainMenuKeyboard(
   miniappUrl?: string,
   startParam?: string,
-  lang: TelegramBotLang = 'en',
+  lang: TelegramBotLang = DEFAULT_TELEGRAM_BOT_LANG,
 ): InlineKeyboard {
   const keyboard = getPlayKeyboard(miniappUrl, startParam, lang);
 
@@ -57,22 +58,39 @@ export function getMainMenuKeyboard(
       .text('📝 ተመዝገብ', BOT_CALLBACK_QUERIES.REGISTER)
       .text('💰 ቀሪ ሂሳብ', BOT_CALLBACK_QUERIES.BALANCE)
       .row()
-      .text('📖 መመሪያ', BOT_CALLBACK_QUERIES.INSTRUCTIONS);
+      .text('📖 መመሪያ', BOT_CALLBACK_QUERIES.INSTRUCTIONS)
+      .text('🌐 ቋንቋ', BOT_CALLBACK_QUERIES.LANGUAGE);
   } else {
     keyboard
       .row()
       .text('📝 Register', BOT_CALLBACK_QUERIES.REGISTER)
       .text('💰 Balance', BOT_CALLBACK_QUERIES.BALANCE)
       .row()
-      .text('📖 Instructions', BOT_CALLBACK_QUERIES.INSTRUCTIONS);
+      .text('📖 Instructions', BOT_CALLBACK_QUERIES.INSTRUCTIONS)
+      .text('🌐 Language', BOT_CALLBACK_QUERIES.LANGUAGE);
   }
 
   return keyboard;
 }
 
+/** Inline keyboard allowing players to switch the bot's display language. */
+export function getLanguageKeyboard(
+  currentLang: TelegramBotLang = DEFAULT_TELEGRAM_BOT_LANG,
+): InlineKeyboard {
+  return new InlineKeyboard()
+    .text(
+      currentLang === 'am' ? '🇪🇹 አማርኛ ✓' : '🇪🇹 አማርኛ',
+      BOT_CALLBACK_QUERIES.SET_LANGUAGE_AM,
+    )
+    .text(
+      currentLang === 'en' ? '🇬🇧 English ✓' : '🇬🇧 English',
+      BOT_CALLBACK_QUERIES.SET_LANGUAGE_EN,
+    );
+}
+
 /** One-time reply keyboard prompting the user to share their own Telegram contact. */
 export function getShareContactKeyboard(
-  lang: TelegramBotLang = 'en',
+  lang: TelegramBotLang = DEFAULT_TELEGRAM_BOT_LANG,
 ): Keyboard {
   const label = lang === 'am' ? '📱 ስልክ ቁጥሬን አጋራ' : '📱 Share My Contact';
 

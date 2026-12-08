@@ -1,3 +1,4 @@
+import { Agent as HttpsAgent } from 'node:https';
 import {
   Injectable,
   Logger,
@@ -10,7 +11,6 @@ import type { Update } from 'grammy/types';
 import {
   BOT_CALLBACK_QUERIES,
   TELEGRAM_BOT_COMMANDS_AM,
-  TELEGRAM_BOT_COMMANDS_EN,
   TELEGRAM_BOT_POLLING_KEY,
   TELEGRAM_BOT_TOKEN_KEY,
   TELEGRAM_BOT_USERNAME_KEY,
@@ -19,6 +19,10 @@ import {
 import { TelegramAccountService } from './telegram-account.service';
 import { handleBalanceCommand } from './commands/balance.command';
 import { handleInstructionsCommand } from './commands/instructions.command';
+import {
+  handleLanguageCommand,
+  handleSetLanguageCallback,
+} from './commands/language.command';
 import { handlePlayCommand } from './commands/play.command';
 import {
   handleRegisterCommand,
@@ -28,6 +32,7 @@ import { handleStartCommand } from './commands/start.command';
 import {
   buildMiniappPathUrl,
   normalizeHttpsMiniappUrl,
+  type TelegramBotLang,
 } from './telegram-formatting.util';
 
 export type TelegramBotMode = 'polling' | 'webhook' | 'disabled';
@@ -43,6 +48,7 @@ export type SharedTelegramContact = {
 export class TelegramService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(TelegramService.name);
   private bot: Bot | null = null;
+  private httpsAgent: HttpsAgent | null = null;
   private isPolling = false;
   private mode: TelegramBotMode = 'disabled';
   private initPromise: Promise<void> | null = null;
@@ -78,7 +84,31 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
       this.configService.get<string>(TELEGRAM_BOT_USERNAME_KEY) ||
       'FriendsBingoDevBot';
 
-    this.bot = new Bot(token.trim());
+    const pollingRaw = this.configService.get(TELEGRAM_BOT_POLLING_KEY);
+    const pollingEnabled = pollingRaw === true || pollingRaw === 'true';
+
+    this.httpsAgent = new HttpsAgent({
+      keepAlive: true,
+      keepAliveMsecs: 10_000,
+      maxSockets: 25,
+      family: 4,
+    });
+
+    this.bot = new Bot(token.trim(), {
+      client: {
+        // Bound Bot API sockets below grammY's 500s default so stalled TCP
+        // connections cannot freeze polling or webhook handlers.
+        timeoutSeconds: pollingEnabled ? 40 : 15,
+        baseFetchConfig: {
+          compress: true,
+          agent: this.httpsAgent,
+        } as NonNullable<ConstructorParameters<typeof Bot>[1]>['client'] extends infer C
+          ? C extends { baseFetchConfig?: infer F }
+            ? F
+            : never
+          : never,
+      },
+    });
 
     // Global error boundary
     this.bot.catch((err) => {
@@ -87,72 +117,159 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
 
     // Any incoming update from a user means they can receive bot messages again.
     this.bot.use(async (ctx, next) => {
+      const startedAt = Date.now();
       const fromId = ctx.from?.id;
       if (fromId) this.emitUserInteraction(String(fromId));
-      await next();
+      try {
+        await next();
+      } finally {
+        const elapsedMs = Date.now() - startedAt;
+        if (elapsedMs > 1500) {
+          this.logger.warn(
+            `Slow Telegram update updateId=${ctx.update.update_id} elapsedMs=${elapsedMs}`,
+          );
+        }
+      }
     });
 
-    // 1. Commands (/start, /play, /register, /balance, /instructions)
+    // 1. Commands (/start, /play, /register, /balance, /instructions, /language)
     this.bot.command('start', async (ctx) => {
-      await handleStartCommand(ctx, miniappUrl);
+      const lang = await this.resolveUserLang(ctx.from?.id);
+      await handleStartCommand(ctx, miniappUrl, lang);
     });
 
     this.bot.command(['play', 'app', 'game', 'lobby', 'open'], async (ctx) => {
-      await handlePlayCommand(ctx, miniappUrl);
+      const lang = await this.resolveUserLang(ctx.from?.id);
+      await handlePlayCommand(ctx, miniappUrl, lang);
     });
 
     this.bot.command('register', async (ctx) => {
-      await handleRegisterCommand(ctx, this.telegramAccountService, miniappUrl);
+      const lang = await this.resolveUserLang(ctx.from?.id);
+      await handleRegisterCommand(
+        ctx,
+        this.telegramAccountService,
+        miniappUrl,
+        lang,
+      );
     });
 
     this.bot.command('balance', async (ctx) => {
-      await handleBalanceCommand(ctx, this.telegramAccountService, miniappUrl);
+      const lang = await this.resolveUserLang(ctx.from?.id);
+      await handleBalanceCommand(
+        ctx,
+        this.telegramAccountService,
+        miniappUrl,
+        lang,
+      );
     });
 
     this.bot.command('instructions', async (ctx) => {
-      await handleInstructionsCommand(ctx, miniappUrl);
+      const lang = await this.resolveUserLang(ctx.from?.id);
+      await handleInstructionsCommand(ctx, miniappUrl, lang);
     });
 
-    // 2. Callback queries for the 4 main menu actions
+    this.bot.command(['language', 'lang'], async (ctx) => {
+      const lang = await this.resolveUserLang(ctx.from?.id);
+      await handleLanguageCommand(
+        ctx,
+        this.telegramAccountService,
+        miniappUrl,
+        lang,
+      );
+    });
+
+    // 2. Callback queries for main menu and language selection actions
     this.bot.callbackQuery(BOT_CALLBACK_QUERIES.PLAY, async (ctx) => {
-      await ctx.answerCallbackQuery();
-      await handlePlayCommand(ctx, miniappUrl);
+      const [, lang] = await Promise.all([
+        ctx.answerCallbackQuery(),
+        this.resolveUserLang(ctx.from?.id),
+      ]);
+      await handlePlayCommand(ctx, miniappUrl, lang);
     });
 
     this.bot.callbackQuery(BOT_CALLBACK_QUERIES.REGISTER, async (ctx) => {
-      await ctx.answerCallbackQuery();
-      await handleRegisterCommand(ctx, this.telegramAccountService, miniappUrl);
+      const [, lang] = await Promise.all([
+        ctx.answerCallbackQuery(),
+        this.resolveUserLang(ctx.from?.id),
+      ]);
+      await handleRegisterCommand(
+        ctx,
+        this.telegramAccountService,
+        miniappUrl,
+        lang,
+      );
     });
 
     this.bot.callbackQuery(BOT_CALLBACK_QUERIES.BALANCE, async (ctx) => {
-      await ctx.answerCallbackQuery();
-      await handleBalanceCommand(ctx, this.telegramAccountService, miniappUrl);
+      const [, lang] = await Promise.all([
+        ctx.answerCallbackQuery(),
+        this.resolveUserLang(ctx.from?.id),
+      ]);
+      await handleBalanceCommand(
+        ctx,
+        this.telegramAccountService,
+        miniappUrl,
+        lang,
+      );
     });
 
     this.bot.callbackQuery(BOT_CALLBACK_QUERIES.INSTRUCTIONS, async (ctx) => {
-      await ctx.answerCallbackQuery();
-      await handleInstructionsCommand(ctx, miniappUrl);
+      const [, lang] = await Promise.all([
+        ctx.answerCallbackQuery(),
+        this.resolveUserLang(ctx.from?.id),
+      ]);
+      await handleInstructionsCommand(ctx, miniappUrl, lang);
+    });
+
+    this.bot.callbackQuery(BOT_CALLBACK_QUERIES.LANGUAGE, async (ctx) => {
+      const [, lang] = await Promise.all([
+        ctx.answerCallbackQuery(),
+        this.resolveUserLang(ctx.from?.id),
+      ]);
+      await handleLanguageCommand(
+        ctx,
+        this.telegramAccountService,
+        miniappUrl,
+        lang,
+      );
+    });
+
+    this.bot.callbackQuery(BOT_CALLBACK_QUERIES.SET_LANGUAGE_AM, async (ctx) => {
+      await handleSetLanguageCallback(
+        ctx,
+        'am',
+        this.telegramAccountService,
+        miniappUrl,
+      );
+    });
+
+    this.bot.callbackQuery(BOT_CALLBACK_QUERIES.SET_LANGUAGE_EN, async (ctx) => {
+      await handleSetLanguageCallback(
+        ctx,
+        'en',
+        this.telegramAccountService,
+        miniappUrl,
+      );
     });
 
     // 3. Shared contact: Mini App sign-in fallback first, otherwise bot /register flow.
     this.bot.on('message:contact', async (ctx) => {
+      const lang = await this.resolveUserLang(ctx.from?.id);
       await handleSharedContact(
         ctx,
         this.telegramAccountService,
         (contact) => this.emitContactShared(contact),
         miniappUrl,
+        lang,
       );
     });
 
     // 4. Fallback message handler:
-    // Guides any user text or message back to the 4-option menu.
+    // Guides any user text or message back to the menu.
     this.bot.on('message', async (ctx) => {
-      await handleStartCommand(ctx, miniappUrl);
+      const lang = await this.resolveUserLang(ctx.from?.id);
+      await handleStartCommand(ctx, miniappUrl, lang);
     });
-
-    // Check if long polling is explicitly enabled for development
-    const pollingRaw = this.configService.get(TELEGRAM_BOT_POLLING_KEY);
-    const pollingEnabled = pollingRaw === true || pollingRaw === 'true';
 
     if (pollingEnabled) {
       this.mode = 'polling';
@@ -161,21 +278,11 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
     } else {
       this.mode = 'webhook';
       this.logger.log(
-        `Telegram Bot initialized for webhook mode (@${botUsername}). Polling disabled.`,
+        `Telegram Bot configured for webhook mode (@${botUsername}). Polling disabled.`,
       );
-
-      // Eagerly initialize the bot so bot.me is available for webhook mode.
-      try {
-        await this.ensureBotInitialized();
-        await this.syncBotMenu();
-        this.logger.log(
-          `Telegram Bot fully initialized: @${this.bot.botInfo.username} (id: ${this.bot.botInfo.id})`,
-        );
-      } catch (err: any) {
-        this.logger.warn(
-          `Telegram Bot startup init failed (will retry lazily on first webhook): ${err?.message}`,
-        );
-      }
+      // Warm botInfo and menu commands in the background so cold-start HTTP binding
+      // never waits on multiple sequential Telegram API round-trips.
+      void this.initializeWebhookBotInBackground();
     }
   }
 
@@ -259,6 +366,31 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
       await this.bot.stop();
       this.isPolling = false;
     }
+    if (this.httpsAgent) {
+      this.httpsAgent.destroy();
+      this.httpsAgent = null;
+    }
+  }
+
+  private async resolveUserLang(fromId?: number): Promise<TelegramBotLang> {
+    return this.telegramAccountService.getBotLanguage(
+      fromId !== undefined ? String(fromId) : undefined,
+    );
+  }
+
+  private async initializeWebhookBotInBackground(): Promise<void> {
+    if (!this.bot) return;
+    try {
+      await this.ensureBotInitialized();
+      this.logger.log(
+        `Telegram Bot fully initialized: @${this.bot.botInfo.username} (id: ${this.bot.botInfo.id})`,
+      );
+      await this.syncBotMenu();
+    } catch (err: any) {
+      this.logger.warn(
+        `Telegram Bot background startup init failed (will retry lazily on first webhook): ${err?.message}`,
+      );
+    }
   }
 
   /**
@@ -297,13 +429,18 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
   private async syncBotMenu(): Promise<void> {
     if (!this.bot) return;
     try {
-      await this.bot.api.setMyCommands([...TELEGRAM_BOT_COMMANDS_EN]);
-      await this.bot.api.setMyCommands([...TELEGRAM_BOT_COMMANDS_AM], {
-        language_code: 'am',
-      });
-      await this.bot.api.setChatMenuButton({
-        menu_button: { type: 'commands' },
-      });
+      await Promise.all([
+        this.bot.api.setMyCommands([...TELEGRAM_BOT_COMMANDS_AM]),
+        this.bot.api.setMyCommands([...TELEGRAM_BOT_COMMANDS_AM], {
+          language_code: 'am',
+        }),
+        this.bot.api
+          .deleteMyCommands({ language_code: 'en' })
+          .catch(() => undefined),
+        this.bot.api.setChatMenuButton({
+          menu_button: { type: 'commands' },
+        }),
+      ]);
     } catch (err) {
       this.logger.warn(
         `Failed to sync Telegram bot commands/menu: ${err instanceof Error ? err.message : String(err)}`,
@@ -322,6 +459,8 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
 
     this.bot
       .start({
+        drop_pending_updates: false,
+        allowed_updates: ['message', 'callback_query'],
         onStart: (botInfo) => {
           this.logger.log(
             `Telegram Bot long polling active: @${botInfo.username} (id: ${botInfo.id})`,

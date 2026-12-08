@@ -3,6 +3,8 @@ import {
   buildMiniappStartUrl,
   escapeTelegramHtml,
   normalizeHttpsMiniappUrl,
+  parseTelegramBotLangInput,
+  resolveTelegramBotLang,
 } from './telegram-formatting.util';
 import { handleStartCommand } from './commands/start.command';
 import { handlePlayCommand } from './commands/play.command';
@@ -12,6 +14,10 @@ import {
 } from './commands/register.command';
 import { handleBalanceCommand } from './commands/balance.command';
 import { handleInstructionsCommand } from './commands/instructions.command';
+import {
+  handleLanguageCommand,
+  handleSetLanguageCallback,
+} from './commands/language.command';
 import { getMainMenuKeyboard } from './keyboards/main-menu.keyboard';
 import {
   BOT_CALLBACK_QUERIES,
@@ -90,17 +96,38 @@ describe('Telegram Formatting Utilities', () => {
       );
     });
   });
+  describe('resolveTelegramBotLang & parseTelegramBotLangInput', () => {
+    it('should fall back to Amharic when no explicit preference is set', () => {
+      expect(resolveTelegramBotLang(undefined)).toBe('am');
+      expect(resolveTelegramBotLang(null)).toBe('am');
+      expect(resolveTelegramBotLang('')).toBe('am');
+      expect(resolveTelegramBotLang('am')).toBe('am');
+      expect(resolveTelegramBotLang('om')).toBe('am');
+      expect(resolveTelegramBotLang('en')).toBe('en');
+      expect(resolveTelegramBotLang('en-US')).toBe('en');
+    });
+
+    it('should parse explicit /language command arguments', () => {
+      expect(parseTelegramBotLangInput('am')).toBe('am');
+      expect(parseTelegramBotLangInput('Amharic')).toBe('am');
+      expect(parseTelegramBotLangInput('አማርኛ')).toBe('am');
+      expect(parseTelegramBotLangInput('en')).toBe('en');
+      expect(parseTelegramBotLangInput('English')).toBe('en');
+      expect(parseTelegramBotLangInput('fr')).toBeNull();
+    });
+  });
 });
 
 describe('Telegram Bot Commands & Launcher', () => {
   describe('Command Lists', () => {
-    it('should register play, balance, instructions, and register commands only', () => {
+    it('should register play, balance, instructions, register, and language commands', () => {
       const enCommands = TELEGRAM_BOT_COMMANDS_EN.map((c) => c.command);
       expect(enCommands).toEqual([
         'play',
         'balance',
         'instructions',
         'register',
+        'language',
       ]);
 
       const amCommands = TELEGRAM_BOT_COMMANDS_AM.map((c) => c.command);
@@ -109,12 +136,13 @@ describe('Telegram Bot Commands & Launcher', () => {
         'balance',
         'instructions',
         'register',
+        'language',
       ]);
     });
   });
 
   describe('getMainMenuKeyboard', () => {
-    it('should include Play, Register, Balance, and Instructions inline buttons', () => {
+    it('should include Play, Register, Balance, Instructions, and Language inline buttons', () => {
       const keyboard = getMainMenuKeyboard(
         'https://example.com',
         'ref123',
@@ -135,16 +163,18 @@ describe('Telegram Bot Commands & Launcher', () => {
       expect((inlineKeyboard[2][0] as any).callback_data).toBe(
         BOT_CALLBACK_QUERIES.INSTRUCTIONS,
       );
+      expect((inlineKeyboard[2][1] as any).callback_data).toBe(
+        BOT_CALLBACK_QUERIES.LANGUAGE,
+      );
     });
 
-    it('should use Amharic labels when language is am', () => {
-      const keyboard = getMainMenuKeyboard(
-        'https://example.com',
-        undefined,
-        'am',
-      );
+    it('should default to Amharic labels when language is omitted or am', () => {
+      const keyboard = getMainMenuKeyboard('https://example.com');
       const inlineKeyboard = keyboard.inline_keyboard;
       expect(inlineKeyboard[0][0].text).toBe('🎮 ፍሬንድስ ቢንጎን ክፈት');
+      expect((inlineKeyboard[2][1] as any).callback_data).toBe(
+        BOT_CALLBACK_QUERIES.LANGUAGE,
+      );
     });
   });
 
@@ -245,7 +275,7 @@ describe('Telegram Bot Commands & Launcher', () => {
   });
 
   describe('handleBalanceCommand', () => {
-    it('prompts unregistered user to share contact to register', async () => {
+    it('prompts unregistered user to share contact in Amharic by default (even on en Telegram client)', async () => {
       const mockReply = jest.fn().mockResolvedValue(undefined);
       const mockAccountService: any = {
         getBalanceByTelegramId: jest.fn().mockResolvedValue(null),
@@ -261,8 +291,28 @@ describe('Telegram Bot Commands & Launcher', () => {
       );
 
       const [text, options] = mockReply.mock.calls[0];
-      expect(text).toContain('not registered');
+      expect(text).toContain('አልተመዘገቡም');
       expect(options.reply_markup?.keyboard[0][0].request_contact).toBe(true);
+    });
+
+    it('uses English when the user explicitly selected en', async () => {
+      const mockReply = jest.fn().mockResolvedValue(undefined);
+      const mockAccountService: any = {
+        getBalanceByTelegramId: jest.fn().mockResolvedValue(null),
+      };
+
+      await handleBalanceCommand(
+        {
+          from: { id: 1001, language_code: 'en' },
+          reply: mockReply,
+        } as any,
+        mockAccountService,
+        'https://example.com',
+        'en',
+      );
+
+      const [text] = mockReply.mock.calls[0];
+      expect(text).toContain('not registered');
     });
 
     it('prints balance details, masked phone, and total balance for active registered user', async () => {
@@ -301,20 +351,85 @@ describe('Telegram Bot Commands & Launcher', () => {
   });
 
   describe('handleInstructionsCommand', () => {
-    it('sends gameplay instructions in English and Amharic with launcher button', async () => {
+    it('defaults to Amharic even when Telegram language_code is en, and honors explicit en choice', async () => {
+      const mockReplyDefault = jest.fn().mockResolvedValue(undefined);
+      await handleInstructionsCommand(
+        { from: { language_code: 'en' }, reply: mockReplyDefault } as any,
+        'https://example.com',
+      );
+      expect(mockReplyDefault.mock.calls[0][0]).toContain('እንዴት እንደሚጫወቱ');
+
       const mockReplyEn = jest.fn().mockResolvedValue(undefined);
       await handleInstructionsCommand(
         { from: { language_code: 'en' }, reply: mockReplyEn } as any,
         'https://example.com',
+        'en',
       );
       expect(mockReplyEn.mock.calls[0][0]).toContain('How to Play');
+    });
+  });
 
-      const mockReplyAm = jest.fn().mockResolvedValue(undefined);
-      await handleInstructionsCommand(
-        { from: { language_code: 'am' }, reply: mockReplyAm } as any,
+  describe('handleLanguageCommand & handleSetLanguageCallback', () => {
+    it('shows language selector with Amharic active by default', async () => {
+      const mockReply = jest.fn().mockResolvedValue(undefined);
+      const mockAccountService: any = {
+        getBotLanguage: jest.fn().mockResolvedValue('am'),
+      };
+
+      await handleLanguageCommand(
+        { from: { id: 1001 }, match: '', reply: mockReply } as any,
+        mockAccountService,
         'https://example.com',
       );
-      expect(mockReplyAm.mock.calls[0][0]).toContain('እንዴት እንደሚጫወቱ');
+
+      const [text, options] = mockReply.mock.calls[0];
+      expect(text).toContain('የቦት ቋንቋ');
+      expect(options.reply_markup.inline_keyboard[0][0].text).toContain('✓');
+    });
+
+    it('switches language directly when /language en is invoked', async () => {
+      const mockReply = jest.fn().mockResolvedValue(undefined);
+      const mockAccountService: any = {
+        setBotLanguage: jest.fn().mockResolvedValue('en'),
+      };
+
+      await handleLanguageCommand(
+        { from: { id: 1001 }, match: 'en', reply: mockReply } as any,
+        mockAccountService,
+        'https://example.com',
+      );
+
+      expect(mockAccountService.setBotLanguage).toHaveBeenCalledWith(
+        '1001',
+        'en',
+      );
+      expect(mockReply.mock.calls[0][0]).toContain('English');
+    });
+
+    it('persists callback selection and updates menu in selected language', async () => {
+      const mockAnswer = jest.fn().mockResolvedValue(undefined);
+      const mockEdit = jest.fn().mockResolvedValue(undefined);
+      const mockAccountService: any = {
+        setBotLanguage: jest.fn().mockResolvedValue('en'),
+      };
+
+      await handleSetLanguageCallback(
+        {
+          from: { id: 1001 },
+          answerCallbackQuery: mockAnswer,
+          editMessageText: mockEdit,
+        } as any,
+        'en',
+        mockAccountService,
+        'https://example.com',
+      );
+
+      expect(mockAccountService.setBotLanguage).toHaveBeenCalledWith(
+        '1001',
+        'en',
+      );
+      expect(mockAnswer).toHaveBeenCalled();
+      expect(mockEdit.mock.calls[0][0]).toContain('English');
     });
   });
 
@@ -343,7 +458,7 @@ describe('Telegram Bot Commands & Launcher', () => {
       expect(
         mockAccountService.registerOrLinkFromContact,
       ).not.toHaveBeenCalled();
-      expect(mockReply.mock.calls[0][0]).toContain('own phone number');
+      expect(mockReply.mock.calls[0][0]).toContain('የራስዎን ስልክ ቁጥር');
     });
 
     it('uses Mini App contact sign-in flow first when an open challenge exists', async () => {
@@ -369,10 +484,10 @@ describe('Telegram Bot Commands & Launcher', () => {
       expect(
         mockAccountService.registerOrLinkFromContact,
       ).not.toHaveBeenCalled();
-      expect(mockReply.mock.calls[0][0]).toContain('Return to Friends Bingo');
+      expect(mockReply.mock.calls[0][0]).toContain('Friends Bingo');
     });
 
-    it('registers user directly in chat and prints Registered! Balance: 0.00 ETB', async () => {
+    it('registers user directly in chat in Amharic by default and prints balance', async () => {
       const mockReply = jest.fn().mockResolvedValue(undefined);
       const mockAccountService: any = {
         registerOrLinkFromContact: jest.fn().mockResolvedValue({
@@ -399,7 +514,7 @@ describe('Telegram Bot Commands & Launcher', () => {
 
       expect(mockReply).toHaveBeenCalledTimes(2);
       expect(mockReply.mock.calls[0][0]).toContain(
-        '✅ Registered! Balance: <b>0.00 ETB</b>',
+        '✅ ተመዝግበዋል! ቀሪ ሂሳብ: <b>0.00 ETB</b>',
       );
       expect(mockReply.mock.calls[0][1].reply_markup).toEqual({
         remove_keyboard: true,

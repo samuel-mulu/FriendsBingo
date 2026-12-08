@@ -1144,3 +1144,10 @@ model RefreshToken {
   @@index([expiresAt])
   @@index([revokedAt])
 }
+
+model TelegramUserPreference {
+  telegramId String   @id
+  lang       String   @default("am")
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+}

@@ -18,6 +18,11 @@ describe('TelegramAccountService', () => {
         findUnique: jest.fn(),
         findFirst: jest.fn(),
       },
+      telegramUserPreference: {
+        findUnique: jest.fn(),
+        findMany: jest.fn(),
+        upsert: jest.fn(),
+      },
       $transaction: jest.fn(
         async (cb: (client: typeof tx) => Promise<unknown>) => cb(tx),
       ),
@@ -289,6 +294,52 @@ describe('TelegramAccountService', () => {
         lockedBalance: '0.00',
         bonusCartelaBalance: 0,
       });
+    });
+  });
+
+  describe('bot language preference', () => {
+    it('falls back to Amharic when no preference row exists and caches the result', async () => {
+      const { prisma, bigGameTicketService } = createMockPrisma();
+      prisma.telegramUserPreference.findUnique.mockResolvedValue(null);
+      const service = new TelegramAccountService(
+        prisma as never,
+        bigGameTicketService as never,
+      );
+
+      await expect(service.getBotLanguage('1001')).resolves.toBe('am');
+      await expect(service.getBotLanguage('1001')).resolves.toBe('am');
+      expect(prisma.telegramUserPreference.findUnique).toHaveBeenCalledTimes(1);
+    });
+
+    it('persists explicit language choice and refreshes the cache immediately', async () => {
+      const { prisma, bigGameTicketService } = createMockPrisma();
+      prisma.telegramUserPreference.upsert.mockResolvedValue({
+        telegramId: '1001',
+        lang: 'en',
+      });
+      const service = new TelegramAccountService(
+        prisma as never,
+        bigGameTicketService as never,
+      );
+
+      await expect(service.setBotLanguage('1001', 'en')).resolves.toBe('en');
+      await expect(service.getBotLanguage('1001')).resolves.toBe('en');
+      expect(prisma.telegramUserPreference.findUnique).not.toHaveBeenCalled();
+    });
+
+    it('batch-loads missing preferences with Amharic fallback', async () => {
+      const { prisma, bigGameTicketService } = createMockPrisma();
+      prisma.telegramUserPreference.findMany.mockResolvedValue([
+        { telegramId: '1002', lang: 'en' },
+      ]);
+      const service = new TelegramAccountService(
+        prisma as never,
+        bigGameTicketService as never,
+      );
+
+      const langs = await service.getBotLanguageMap(['1001', '1002']);
+      expect(langs.get('1001')).toBe('am');
+      expect(langs.get('1002')).toBe('en');
     });
   });
 });

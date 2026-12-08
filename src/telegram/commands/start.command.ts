@@ -3,19 +3,23 @@ import { getMainMenuKeyboard } from '../keyboards/main-menu.keyboard';
 import {
   escapeTelegramHtml,
   resolveTelegramBotLang,
+  type TelegramBotLang,
 } from '../telegram-formatting.util';
 
 export async function handleStartCommand(
   ctx: Context,
   miniappUrl?: string,
+  preferredLang?: TelegramBotLang,
 ): Promise<void> {
-  const firstName = escapeTelegramHtml(ctx.from?.first_name || 'Friend');
   const startParam =
     typeof ctx.match === 'string' && ctx.match.trim().length > 0
       ? ctx.match.trim()
       : undefined;
-  const lang = resolveTelegramBotLang(ctx.from?.language_code);
+  const lang = preferredLang ?? resolveTelegramBotLang(undefined);
   const isAmharic = lang === 'am';
+  const firstName = escapeTelegramHtml(
+    ctx.from?.first_name || (isAmharic ? 'ወዳጄ' : 'Friend'),
+  );
 
   const welcomeMessageEn = `
 🎉 <b>Welcome to Friends Bingo, ${firstName}!</b>

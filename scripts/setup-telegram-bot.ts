@@ -1,9 +1,6 @@
 import 'dotenv/config';
 import { Bot } from 'grammy';
-import {
-  TELEGRAM_BOT_COMMANDS_AM,
-  TELEGRAM_BOT_COMMANDS_EN,
-} from '../src/telegram/telegram.constants';
+import { TELEGRAM_BOT_COMMANDS_AM } from '../src/telegram/telegram.constants';
 
 async function main() {
   console.log('====================================================');
@@ -61,16 +58,14 @@ async function main() {
       return;
     }
 
-    // 4. Register Commands (English & Amharic)
-    console.log('⚙️  Registering bot commands (English)...');
-    await bot.api.setMyCommands([...TELEGRAM_BOT_COMMANDS_EN]);
-    console.log('   ✅ English commands registered.');
-
-    console.log('⚙️  Registering bot commands (Amharic)...');
+    // 4. Register Commands (Amharic default; clear any legacy English override)
+    console.log('⚙️  Registering bot commands (Amharic default)...');
+    await bot.api.setMyCommands([...TELEGRAM_BOT_COMMANDS_AM]);
     await bot.api.setMyCommands([...TELEGRAM_BOT_COMMANDS_AM], {
       language_code: 'am',
     });
-    console.log('   ✅ Amharic commands registered.');
+    await bot.api.deleteMyCommands({ language_code: 'en' }).catch(() => undefined);
+    console.log('   ✅ Amharic commands registered as default.');
 
     // 5. Configure Chat Menu Button to show slash commands (/play, /balance, /instructions, /register)
     console.log('\n📱 Setting Chat Menu Button to commands menu...');

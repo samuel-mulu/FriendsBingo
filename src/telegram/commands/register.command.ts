@@ -52,8 +52,9 @@ export async function handleRegisterCommand(
   ctx: Context,
   accountService: TelegramAccountService,
   miniappUrl?: string,
+  preferredLang?: TelegramBotLang,
 ): Promise<void> {
-  const lang = resolveTelegramBotLang(ctx.from?.language_code);
+  const lang = preferredLang ?? resolveTelegramBotLang(undefined);
   const fromId = ctx.from?.id;
 
   if (fromId) {
@@ -86,10 +87,11 @@ export async function handleSharedContact(
     phoneNumber: string;
   }) => Promise<number>,
   miniappUrl?: string,
+  preferredLang?: TelegramBotLang,
 ): Promise<void> {
   const contact = ctx.message?.contact;
   const fromId = ctx.from?.id;
-  const lang = resolveTelegramBotLang(ctx.from?.language_code);
+  const lang = preferredLang ?? resolveTelegramBotLang(undefined);
 
   if (!contact || !fromId || contact.user_id !== fromId) {
     const msg =

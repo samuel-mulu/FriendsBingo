@@ -245,7 +245,7 @@ describe('AdminBroadcastsService', () => {
           body: 'Body',
           route: '/games',
         }),
-        expect.objectContaining({ buttonLabel: '📢 View Notice' }),
+        expect.objectContaining({ buttonLabel: '📢 ማስታወቂያውን ይመልከቱ' }),
       );
     });
   });
@@ -286,7 +286,7 @@ describe('AdminBroadcastsService', () => {
           body: 'Body',
           route: '/notifications',
         }),
-        expect.objectContaining({ buttonLabel: '📢 View Notice' }),
+        expect.objectContaining({ buttonLabel: '📢 ማስታወቂያውን ይመልከቱ' }),
       );
     });
 
@@ -320,7 +320,7 @@ describe('AdminBroadcastsService', () => {
           body: 'Body',
           route: '/notifications',
         }),
-        expect.objectContaining({ buttonLabel: '📢 View Notice' }),
+        expect.objectContaining({ buttonLabel: '📢 ማስታወቂያውን ይመልከቱ' }),
       );
     });
   });
