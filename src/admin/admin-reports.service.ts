@@ -1,6 +1,7 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
+  BingoClaimStatus,
   CartelaPaymentSource,
   ChainRoundOutcome,
   DepositStatus,
@@ -31,6 +32,10 @@ import {
   type PrizeFinancialRecord,
   type RegistrationFinancialRecord,
 } from './financial-report-accounting.util';
+import {
+  buildGamesReportWinningBall,
+  calledOrderKey,
+} from './games-report-winning-ball.util';
 
 type AmountRecord = {
   amount: Prisma.Decimal;
@@ -512,6 +517,8 @@ export class AdminReportsService {
             prizeAmount: true,
             outcome: true,
             finalizedAt: true,
+            winningBallLetter: true,
+            winningBallNumber: true,
             winners: {
               select: {
                 gameCartelaId: true,
@@ -548,6 +555,54 @@ export class AdminReportsService {
       }
     }
 
+    // Winning ball for normal games: the VALID claim on each winning cartela.
+    // Chain rounds carry their own ball on GameSessionRoundResult.
+    const normalWinnerCartelaIds = finishedSessions
+      .filter((session) => !chainRoundsBySessionId.has(session.id))
+      .flatMap((session) =>
+        (winnersBySessionId.get(session.id) ?? []).map((winner) => winner.id),
+      );
+
+    const winningClaims = normalWinnerCartelaIds.length
+      ? await this.prisma.bingoClaim.findMany({
+          where: {
+            gameCartelaId: { in: normalWinnerCartelaIds },
+            status: BingoClaimStatus.VALID,
+            winningBallNumber: { not: null },
+          },
+          orderBy: { receivedAt: 'asc' },
+          select: {
+            gameCartelaId: true,
+            winningBallLetter: true,
+            winningBallNumber: true,
+          },
+        })
+      : [];
+
+    const winningClaimByCartelaId = new Map<
+      string,
+      (typeof winningClaims)[number]
+    >();
+    for (const claim of winningClaims) {
+      if (!winningClaimByCartelaId.has(claim.gameCartelaId)) {
+        winningClaimByCartelaId.set(claim.gameCartelaId, claim);
+      }
+    }
+
+    const callOrderByKey = await this.findWinningBallCallOrders([
+      ...chainRoundResults.map((round) => ({
+        sessionId: round.gameSessionId,
+        number: round.winningBallNumber,
+      })),
+      ...finishedSessions.flatMap((session) =>
+        (winnersBySessionId.get(session.id) ?? []).map((winner) => ({
+          sessionId: session.id,
+          number:
+            winningClaimByCartelaId.get(winner.id)?.winningBallNumber ?? null,
+        })),
+      ),
+    ]);
+
     const forfeitedPrizeTotal = chainRoundResults.reduce(
       (total, round) =>
         round.outcome === ChainRoundOutcome.FORFEITED
@@ -575,6 +630,12 @@ export class AdminReportsService {
             winnerCartelaId: winner.gameCartelaId,
             winnerUser: winner.user ?? null,
             cartelaNumber: winner.cartelaNumber ?? null,
+            winningBall: buildGamesReportWinningBall(
+              session.id,
+              round.winningBallLetter,
+              round.winningBallNumber,
+              callOrderByKey,
+            ),
           })),
         );
       }
@@ -604,6 +665,12 @@ export class AdminReportsService {
         winnerCartelaId: winnerCartela.id,
         winnerUser: winnerCartela.user ?? null,
         cartelaNumber: winnerCartela.cartela.number ?? null,
+        winningBall: buildGamesReportWinningBall(
+          session.id,
+          winningClaimByCartelaId.get(winnerCartela.id)?.winningBallLetter,
+          winningClaimByCartelaId.get(winnerCartela.id)?.winningBallNumber,
+          callOrderByKey,
+        ),
       }));
     });
 
@@ -625,6 +692,54 @@ export class AdminReportsService {
           : 0,
       winners,
     };
+  }
+
+  /**
+   * Call order of each winning ball for the whole report.
+   * Looks up exact (session, number) pairs, so every lookup uses the unique
+   * index CalledNumber(gameSessionId, number) and never loads whole call
+   * sequences. Chunked to keep the query size bounded on long date ranges.
+   */
+  private async findWinningBallCallOrders(
+    pairs: Array<{ sessionId: string; number: number | null }>,
+  ): Promise<Map<string, number>> {
+    const unique = new Map<string, { sessionId: string; number: number }>();
+    for (const pair of pairs) {
+      if (pair.number != null) {
+        unique.set(calledOrderKey(pair.sessionId, pair.number), {
+          sessionId: pair.sessionId,
+          number: pair.number,
+        });
+      }
+    }
+
+    const callOrderByKey = new Map<string, number>();
+    if (unique.size === 0) {
+      return callOrderByKey;
+    }
+
+    const allPairs = [...unique.values()];
+    const chunkSize = 500;
+    for (let start = 0; start < allPairs.length; start += chunkSize) {
+      const chunk = allPairs.slice(start, start + chunkSize);
+      const rows = await this.prisma.calledNumber.findMany({
+        where: {
+          OR: chunk.map((pair) => ({
+            gameSessionId: pair.sessionId,
+            number: pair.number,
+          })),
+        },
+        select: { gameSessionId: true, number: true, order: true },
+      });
+
+      for (const row of rows) {
+        callOrderByKey.set(
+          calledOrderKey(row.gameSessionId, row.number),
+          row.order,
+        );
+      }
+    }
+    return callOrderByKey;
   }
 
   private async findApprovedDeposits(dateRange: Prisma.DateTimeFilter) {
