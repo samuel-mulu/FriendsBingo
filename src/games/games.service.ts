@@ -62,6 +62,10 @@ import { BigGameTicketService } from './big-game-ticket.service';
 import { BigGameRoundService } from './big-game-round.service';
 import { pickBigGameRegistrationSessionLean } from './big-game-registration-ops.util';
 import { PostGameRegistrationOpenerService } from './post-game-registration-opener.service';
+import {
+  attachSessionRelationCounts,
+  attachSessionRelationCountsToOne,
+} from './session-relation-counts';
 import { lockGameSessionRow, lockGameSlotRow } from './game-row-lock';
 import {
   BULK_COMMIT_CHUNK_SIZE,
@@ -160,7 +164,9 @@ import {
   operationsGameSlotSelect,
   operationsQueueSlotSelect,
   operationsSessionAdminExtraSelect,
+  operationsSnapshotSessionListSelect,
   operationsSnapshotSessionSelect,
+  sessionDisplayCountOptions,
   registeredCartelaSummarySelect,
   registrationSessionMetricsSelect,
   reservationConfirmSelect,
@@ -928,30 +934,27 @@ export class GamesService {
       ).map((session) => session.gameSlotId),
     );
 
-    const registrationSession = await this.prisma.gameSession.findFirst({
-      where: {
-        status: GameStatus.READY,
-        ...(protectedSlotIds.size > 0
-          ? { gameSlotId: { notIn: [...protectedSlotIds] } }
-          : {}),
-        gameSlot: {
-          status: { not: GameStatus.CANCELLED },
-          category: { not: GameCategory.BIG_GAME },
-        },
-      },
-      orderBy: { gameSlot: { sortOrder: 'asc' } },
-      select: {
-        id: true,
-        gameSlotId: true,
-        _count: {
-          select: {
-            gameCartelas: {
-              where: { status: { not: GameCartelaStatus.CANCELLED } },
-            },
+    const registrationSession = await attachSessionRelationCountsToOne(
+      this.prisma,
+      await this.prisma.gameSession.findFirst({
+        where: {
+          status: GameStatus.READY,
+          ...(protectedSlotIds.size > 0
+            ? { gameSlotId: { notIn: [...protectedSlotIds] } }
+            : {}),
+          gameSlot: {
+            status: { not: GameStatus.CANCELLED },
+            category: { not: GameCategory.BIG_GAME },
           },
         },
-      },
-    });
+        orderBy: { gameSlot: { sortOrder: 'asc' } },
+        select: {
+          id: true,
+          gameSlotId: true,
+        },
+      }),
+      { gameCartelas: 'active', calledNumbers: false },
+    );
 
     let cancelledEmptyRegistration = false;
     let keptRegistration = false;
@@ -3629,7 +3632,7 @@ export class GamesService {
         ]
       : [GameStatus.FINISHED, GameStatus.NO_WINNER, GameStatus.CANCELLED];
 
-    const previous = await this.prisma.gameSession.findFirst({
+    const previousRow = await this.prisma.gameSession.findFirst({
       where: {
         gameSlotId,
         roundIndex: roundIndex - 1,
@@ -3643,19 +3646,17 @@ export class GamesService {
         playCode: true,
         finishedAt: true,
         prizeAmount: true,
-        _count: {
-          select: {
-            gameCartelas: {
-              where: { status: { not: GameCartelaStatus.CANCELLED } },
-            },
-          },
-        },
       },
     });
 
-    if (!previous) {
+    if (!previousRow) {
       return null;
     }
+    const [previous] = await attachSessionRelationCounts(
+      this.prisma,
+      [previousRow],
+      { gameCartelas: 'active', calledNumbers: false },
+    );
 
     let playerOwnedPreviousRound = false;
     if (requestingUserId) {
@@ -4574,7 +4575,7 @@ export class GamesService {
     finishedAfter: Date,
     isAdmin: boolean,
   ) {
-    return this.prisma.gameSession.findFirst({
+    const session = await this.prisma.gameSession.findFirst({
       where: {
         status: {
           in: [GameStatus.FINISHED, GameStatus.NO_WINNER],
@@ -4597,12 +4598,17 @@ export class GamesService {
         },
       },
       orderBy: [{ finishedAt: 'desc' }, { updatedAt: 'desc' }],
-      select: this.getOperationsSnapshotSelect(isAdmin),
+      select: this.getOperationsSnapshotListSelect(isAdmin),
     });
+    return attachSessionRelationCountsToOne(
+      this.prisma,
+      session,
+      sessionDisplayCountOptions,
+    );
   }
 
   private async findClaimedOperationalSlotSession(isAdmin: boolean) {
-    return this.prisma.gameSession.findFirst({
+    const session = await this.prisma.gameSession.findFirst({
       where: {
         status: {
           in: [
@@ -4623,8 +4629,13 @@ export class GamesService {
         },
       },
       orderBy: { gameSlot: { sortOrder: 'asc' } },
-      select: this.getOperationsSnapshotSelect(isAdmin),
+      select: this.getOperationsSnapshotListSelect(isAdmin),
     });
+    return attachSessionRelationCountsToOne(
+      this.prisma,
+      session,
+      sessionDisplayCountOptions,
+    );
   }
 
   private normalizeClaimedOperationalSession<
@@ -4783,12 +4794,24 @@ export class GamesService {
     };
   }
 
+  /**
+   * Same fields as getOperationsSnapshotSelect minus `_count`, for queries that
+   * are not a single-id lookup. Attach counts with
+   * `attachSessionRelationCounts(..., sessionDisplayCountOptions)`.
+   */
+  private getOperationsSnapshotListSelect(isAdmin: boolean) {
+    return {
+      ...operationsSnapshotSessionListSelect,
+      ...(isAdmin ? operationsSessionAdminExtraSelect : {}),
+    };
+  }
+
   private async findFirstOperationsSession(
     statuses: GameStatus[],
     isAdmin: boolean,
     excludeSlotIds: string[] = [],
   ) {
-    return this.prisma.gameSession.findFirst({
+    const session = await this.prisma.gameSession.findFirst({
       where: {
         status: { in: statuses },
         ...(excludeSlotIds.length > 0
@@ -4799,8 +4822,13 @@ export class GamesService {
         },
       },
       orderBy: { gameSlot: { sortOrder: 'asc' } },
-      select: this.getOperationsSnapshotSelect(isAdmin),
+      select: this.getOperationsSnapshotListSelect(isAdmin),
     });
+    return attachSessionRelationCountsToOne(
+      this.prisma,
+      session,
+      sessionDisplayCountOptions,
+    );
   }
 
   private async findQueueReadySessions(
@@ -4824,11 +4852,11 @@ export class GamesService {
       },
       take: 20,
       orderBy: { gameSlot: { sortOrder: 'asc' } },
-      select: this.getOperationsSnapshotSelect(isAdmin),
+      select: this.getOperationsSnapshotListSelect(isAdmin),
     });
 
     const seenSlotIds = new Set<string>();
-    return sessions.filter((session) => {
+    const firstSessionPerSlot = sessions.filter((session) => {
       const slotId = session.gameSlot.id;
       if (seenSlotIds.has(slotId)) {
         return false;
@@ -4837,6 +4865,12 @@ export class GamesService {
       seenSlotIds.add(slotId);
       return true;
     });
+
+    return attachSessionRelationCounts(
+      this.prisma,
+      firstSessionPerSlot,
+      sessionDisplayCountOptions,
+    );
   }
 
   private getSortOrderValue(sortOrder: number | null | undefined): number {
@@ -6542,7 +6576,7 @@ export class GamesService {
   }
 
   private async findBlockingNonBigGameSession(isAdmin: boolean) {
-    return this.prisma.gameSession.findFirst({
+    const session = await this.prisma.gameSession.findFirst({
       where: {
         status: {
           in: [
@@ -6557,8 +6591,13 @@ export class GamesService {
         },
       },
       orderBy: { gameSlot: { sortOrder: 'asc' } },
-      select: this.getOperationsSnapshotSelect(isAdmin),
+      select: this.getOperationsSnapshotListSelect(isAdmin),
     });
+    return attachSessionRelationCountsToOne(
+      this.prisma,
+      session,
+      sessionDisplayCountOptions,
+    );
   }
 
   /**

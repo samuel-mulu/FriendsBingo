@@ -112,6 +112,10 @@ export const envValidationSchema = Joi.object({
     .optional(),
   DATABASE_POOL_MAX: Joi.number().integer().min(1).max(100).default(15),
   DATABASE_DIRECT_POOL_MAX: Joi.number().integer().min(1).max(50).default(5),
+  // Whole-table relation _count guard (relation-count-guard.ts): off | warn | throw.
+  PRISMA_RELATION_COUNT_GUARD: Joi.string()
+    .valid('off', 'warn', 'throw')
+    .default('warn'),
   FIREBASE_PROJECT_ID: Joi.string().required(),
   FIREBASE_CLIENT_EMAIL: Joi.string().email().required(),
   FIREBASE_PRIVATE_KEY: Joi.string().min(1).required(),

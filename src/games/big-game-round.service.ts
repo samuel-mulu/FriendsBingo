@@ -23,6 +23,10 @@ import { GameTimingConfigService } from '../game-timing-config/game-timing-confi
 import { GameLifecycleDebugLogger } from './game-lifecycle-debug-logger.service';
 import { gameSessionSelect } from './games.select';
 import {
+  attachSessionRelationCounts,
+  attachSessionRelationCountsToOne,
+} from './session-relation-counts';
+import {
   serializeGameSession,
   toPlayerGameSession,
 } from './games.mapper';
@@ -333,7 +337,7 @@ export class BigGameRoundService {
    * (sets scheduledStartAt = now). Does not create a second session.
    */
   async startNextRoundNow(slotId: string, actorId?: string) {
-    const readySession = await this.prisma.gameSession.findFirst({
+    const readySessionRow = await this.prisma.gameSession.findFirst({
       where: {
         gameSlotId: slotId,
         status: GameStatus.READY,
@@ -348,22 +352,20 @@ export class BigGameRoundService {
         id: true,
         roundIndex: true,
         scheduledStartAt: true,
-        _count: {
-          select: {
-            gameCartelas: {
-              where: { status: { not: GameCartelaStatus.CANCELLED } },
-            },
-          },
-        },
       },
     });
 
-    if (!readySession) {
+    if (!readySessionRow) {
       throw new BadRequestException({
         code: 'BIG_GAME_NO_PENDING_ROUND',
         message: 'No open next Big Game round registration to start',
       });
     }
+    const [readySession] = await attachSessionRelationCounts(
+      this.prisma,
+      [readySessionRow],
+      { gameCartelas: 'active', calledNumbers: false },
+    );
 
     const now = new Date();
     await this.prisma.gameSession.update({
@@ -560,23 +562,19 @@ export class BigGameRoundService {
     roundIndex: number;
     clonedCount: number;
   }> {
-    const existing = await tx.gameSession.findFirst({
-      where: {
-        gameSlotId: params.slot.id,
-        status: GameStatus.READY,
-        roundIndex: params.nextRoundIndex,
-      },
-      select: {
-        id: true,
-        _count: {
-          select: {
-            gameCartelas: {
-              where: { status: { not: GameCartelaStatus.CANCELLED } },
-            },
-          },
+    // Counted before syncCarriedCartelas, same as the previous inline _count.
+    const existing = await attachSessionRelationCountsToOne(
+      tx,
+      await tx.gameSession.findFirst({
+        where: {
+          gameSlotId: params.slot.id,
+          status: GameStatus.READY,
+          roundIndex: params.nextRoundIndex,
         },
-      },
-    });
+        select: { id: true },
+      }),
+      { gameCartelas: 'active', calledNumbers: false },
+    );
 
     if (existing) {
       await this.syncCarriedCartelas(tx, {

@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client';
+import { withoutRelationCount } from './session-relation-counts';
 
 /**
  * Count filter for "cartelas in the game": excludes CANCELLED cartelas so
@@ -256,6 +257,20 @@ export const gameSessionSelect = Prisma.validator<Prisma.GameSessionSelect>()({
   },
 });
 
+/**
+ * Count options matching the `_count` of the shared selects above
+ * (active cartelas + called numbers). Use with
+ * `attachSessionRelationCounts` when a query can return more than one
+ * session: see session-relation-counts.ts.
+ */
+export const sessionDisplayCountOptions = {
+  gameCartelas: 'active',
+  calledNumbers: true,
+} as const;
+
+/** `gameSessionSelect` for findFirst / findMany: counts attached separately. */
+export const gameSessionListSelect = withoutRelationCount(gameSessionSelect);
+
 export type GameSlotRecord = Prisma.GameSlotGetPayload<{
   select: typeof gameSlotSelect;
 }>;
@@ -448,6 +463,14 @@ export const operationsSnapshotSessionSelect =
       },
     },
   });
+
+/**
+ * `operationsSnapshotSessionSelect` for findFirst / findMany: counts attached
+ * separately with `sessionDisplayCountOptions`.
+ */
+export const operationsSnapshotSessionListSelect = withoutRelationCount(
+  operationsSnapshotSessionSelect,
+);
 
 export type OperationsSnapshotSessionRecord = Prisma.GameSessionGetPayload<{
   select: typeof operationsSnapshotSessionSelect;

@@ -51,7 +51,13 @@ import { GamePushNotificationsService } from '../notifications/game-push-notific
 import { NotificationsService } from '../notifications/notifications.service';
 import { pushNotificationMessages } from '../notifications/push-notification-messages';
 import { buildSessionWinnerResults } from '../games/session-winner-results.builder';
-import { gameSessionSelect, gameSlotSelect } from '../games/games.select';
+import {
+  gameSessionListSelect,
+  gameSessionSelect,
+  gameSlotSelect,
+  sessionDisplayCountOptions,
+} from '../games/games.select';
+import { attachSessionRelationCountsToOne } from '../games/session-relation-counts';
 import { PrismaService } from '../prisma/prisma.service';
 import { RealtimeService } from '../realtime/realtime.service';
 import { GameLifecycleDebugLogger } from '../games/game-lifecycle-debug-logger.service';
@@ -104,19 +110,23 @@ export class GameEngineService {
     // Check if this slot has a READY session (created by player registration).
     // If so, transition it to PLAYING. If it already has a PLAYING/CHECKING session,
     // emit events and return it.
-    const existingPlayingSession = await this.prisma.gameSession.findFirst({
-      where: {
-        gameSlotId: slotId,
-        status: {
-          in: [
-            GameStatus.PLAYING,
-            GameStatus.WINNER_WINDOW,
-            GameStatus.CHECKING,
-          ],
+    const existingPlayingSession = await attachSessionRelationCountsToOne(
+      this.prisma,
+      await this.prisma.gameSession.findFirst({
+        where: {
+          gameSlotId: slotId,
+          status: {
+            in: [
+              GameStatus.PLAYING,
+              GameStatus.WINNER_WINDOW,
+              GameStatus.CHECKING,
+            ],
+          },
         },
-      },
-      select: gameSessionSelect,
-    });
+        select: gameSessionListSelect,
+      }),
+      sessionDisplayCountOptions,
+    );
 
     if (existingPlayingSession) {
       const payload = serializeGameSession(existingPlayingSession);

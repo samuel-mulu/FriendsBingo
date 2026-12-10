@@ -5,6 +5,7 @@ import { Prisma, PrismaClient } from '@prisma/client';
 import { Pool } from 'pg';
 import { RequestPerformanceContext } from '../common/performance/request-performance.context';
 import { createPrismaPerformanceExtension } from '../common/performance/prisma-performance.extension';
+import type { RelationCountGuardMode } from '../common/performance/relation-count-guard';
 import { ObservabilityService } from '../observability/observability.service';
 import {
   createPgPoolConfig,
@@ -63,6 +64,12 @@ export class PrismaService implements OnModuleInit, OnModuleDestroy {
     const extension = createPrismaPerformanceExtension(
       perfContext,
       observability,
+      {
+        relationCountGuard:
+          configService.get<RelationCountGuardMode>(
+            'PRISMA_RELATION_COUNT_GUARD',
+          ) ?? 'warn',
+      },
     );
     const queryClient = new PrismaClient({
       adapter: new PrismaPg(queryPool),

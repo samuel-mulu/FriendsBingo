@@ -36,6 +36,7 @@ const ROOM_TYPES: readonly RoomType[] = [
   'other',
 ];
 const SOCKET_RECONNECT_WINDOW_MS = 60_000;
+const UNSCOPED_RELATION_COUNT_LOG_INTERVAL_MS = 60_000;
 const ACTIVE_GAME_STATUSES = [
   'NEXT',
   'READY',
@@ -55,6 +56,7 @@ export class ObservabilityService {
   private readonly lastDisconnectByDeviceKey = new Map<string, number>();
   private readonly lastDisconnectByUserKey = new Map<string, number>();
   private readonly pgPools = new Map<PoolName, Pool>();
+  private readonly unscopedRelationCountLoggedAt = new Map<string, number>();
   private socketServer: Server | null = null;
 
   private readonly httpRequestsTotal = new Counter({
@@ -158,6 +160,13 @@ export class ObservabilityService {
     name: 'friends_bingo_prisma_slow_queries_total',
     help: 'Total Prisma slow queries above the configured threshold.',
     labelNames: ['model', 'action'] as const,
+    registers: [this.registry],
+  });
+
+  private readonly prismaUnscopedRelationCountTotal = new Counter({
+    name: 'friends_bingo_prisma_unscoped_relation_count_total',
+    help: 'Prisma queries whose relation _count aggregates a whole table (see relation-count-guard.ts).',
+    labelNames: ['model', 'action', 'pattern'] as const,
     registers: [this.registry],
   });
 
@@ -327,6 +336,35 @@ export class ObservabilityService {
         `requestId=${this.requestContext.getRequestIdForLog()} Prisma slow query model=${normalizedModel} action=${normalizedAction} durationMs=${Math.round(durationMs)}`,
       );
     }
+  }
+
+  /**
+   * A Prisma query used a relation `_count` that PostgreSQL cannot scope to
+   * one session (see relation-count-guard.ts). Counted every time; logged at
+   * most once a minute per model/action/pattern.
+   */
+  recordUnscopedRelationCount(
+    model: string,
+    action: string,
+    pattern: string,
+  ): void {
+    const labels = {
+      model: sanitizeMetricLabel(model),
+      action: sanitizeMetricLabel(action),
+      pattern: sanitizeMetricLabel(pattern),
+    };
+    this.prismaUnscopedRelationCountTotal.inc(labels);
+
+    const key = `${labels.model}.${labels.action}.${labels.pattern}`;
+    const now = Date.now();
+    const lastLoggedAt = this.unscopedRelationCountLoggedAt.get(key) ?? 0;
+    if (now - lastLoggedAt < UNSCOPED_RELATION_COUNT_LOG_INTERVAL_MS) {
+      return;
+    }
+    this.unscopedRelationCountLoggedAt.set(key, now);
+    this.logger.warn(
+      `Prisma unscoped relation _count model=${labels.model} action=${labels.action} pattern=${labels.pattern}`,
+    );
   }
 
   bindPgPools(pools: { query: Pool; transaction: Pool }): void {
