@@ -22,8 +22,13 @@ describe('DepositsService Idempotent Processing', () => {
     prismaMock = {
       deposit: {
         findFirst: jest.fn(),
+        findUnique: jest.fn(),
         create: jest.fn(),
       },
+      depositVerificationAttempt: {
+        findFirst: jest.fn().mockResolvedValue(null),
+      },
+      $queryRaw: jest.fn().mockResolvedValue([]),
     };
     walletServiceMock = {
       creditWallet: jest.fn(),
@@ -89,7 +94,8 @@ describe('DepositsService Idempotent Processing', () => {
       },
     };
 
-    prismaMock.deposit.findFirst.mockResolvedValue(existingDeposit);
+    prismaMock.$queryRaw.mockResolvedValue([{ id: existingDeposit.id }]);
+    prismaMock.deposit.findUnique.mockResolvedValue(existingDeposit);
 
     const result = await service.createDeposit('user-1', {
       provider: PaymentProvider.TELEBIRR,
@@ -118,7 +124,8 @@ describe('DepositsService Idempotent Processing', () => {
       user: { id: 'different-user', fullName: 'Other', phoneNumber: '123' },
     };
 
-    prismaMock.deposit.findFirst.mockResolvedValue(existingDeposit);
+    prismaMock.$queryRaw.mockResolvedValue([{ id: existingDeposit.id }]);
+    prismaMock.deposit.findUnique.mockResolvedValue(existingDeposit);
 
     await expect(
       service.createDeposit('user-1', {
@@ -169,6 +176,7 @@ describe('DepositsService cross-provider transaction reference uniqueness', () =
       depositVerificationAttempt: {
         findFirst: jest.fn().mockResolvedValue(null),
       },
+      $queryRaw: jest.fn().mockResolvedValue([]),
       $transaction: jest.fn(async (cb: (tx: any) => unknown) => cb(prismaMock)),
     };
     depositApprovalConfigServiceMock = {
@@ -192,8 +200,14 @@ describe('DepositsService cross-provider transaction reference uniqueness', () =
     );
   });
 
+  /** Existing PENDING/APPROVED deposit found by the UPPER(transactionRef) lookup. */
+  const mockExisting = (row: ReturnType<typeof deposit>) => {
+    prismaMock.$queryRaw.mockResolvedValue([{ id: row.id }]);
+    prismaMock.deposit.findUnique.mockResolvedValue(row);
+  };
+
   it('rejects a CBE manual ref in small letters already approved under Telebirr', async () => {
-    prismaMock.deposit.findFirst.mockResolvedValue(deposit());
+    mockExisting(deposit());
 
     await expect(
       service.createDeposit('user-2', {
@@ -205,16 +219,15 @@ describe('DepositsService cross-provider transaction reference uniqueness', () =
       response: expect.objectContaining({ code: 'ALREADY_USED' }),
     });
 
-    const where = prismaMock.deposit.findFirst.mock.calls[0][0].where;
-    expect(where.transactionRef).toBe('DFE8V9NO7E');
-    expect(where).not.toHaveProperty('provider');
+    const [sqlParts, ...values] = prismaMock.$queryRaw.mock.calls[0];
+    expect(sqlParts.join('?')).toContain('UPPER("transactionRef")');
+    expect(sqlParts.join('?')).not.toContain('provider');
+    expect(values).toContain('DFE8V9NO7E');
     expect(prismaMock.deposit.create).not.toHaveBeenCalled();
   });
 
   it('returns UNDER_REVIEW when the ref is pending under another provider', async () => {
-    prismaMock.deposit.findFirst.mockResolvedValue(
-      deposit({ userId: 'user-9', status: DepositStatus.PENDING }),
-    );
+    mockExisting(deposit({ userId: 'user-9', status: DepositStatus.PENDING }));
 
     await expect(
       service.createDeposit('user-2', {
@@ -228,7 +241,7 @@ describe('DepositsService cross-provider transaction reference uniqueness', () =
   });
 
   it('does not treat the same user re-sending under a different provider as an idempotent retry', async () => {
-    prismaMock.deposit.findFirst.mockResolvedValue(deposit());
+    mockExisting(deposit());
 
     await expect(
       service.createDeposit('user-1', {
@@ -283,7 +296,7 @@ describe('DepositsService cross-provider transaction reference uniqueness', () =
   });
 
   it('check-ref reports ALREADY_USED across providers', async () => {
-    prismaMock.deposit.findFirst.mockResolvedValue(deposit());
+    mockExisting(deposit());
 
     const result = await service.checkDepositReference('user-2', {
       provider: PaymentProvider.CBE,
@@ -294,17 +307,18 @@ describe('DepositsService cross-provider transaction reference uniqueness', () =
   });
 
   it('admin approve is blocked when the ref is already approved under another provider', async () => {
-    prismaMock.deposit.findUnique.mockResolvedValue(
-      deposit({
-        id: 'dep-cbe',
-        provider: PaymentProvider.CBE,
-        status: DepositStatus.PENDING,
-      }),
-    );
-    prismaMock.deposit.findFirst.mockResolvedValue({
-      id: 'dep-telebirr',
-      provider: PaymentProvider.TELEBIRR,
-    });
+    // Legacy row in small letters is left untouched but still matched.
+    prismaMock.deposit.findUnique
+      .mockResolvedValueOnce(
+        deposit({
+          id: 'dep-cbe',
+          provider: PaymentProvider.CBE,
+          transactionRef: 'dfe8v9no7e',
+          status: DepositStatus.PENDING,
+        }),
+      )
+      .mockResolvedValueOnce(deposit());
+    prismaMock.$queryRaw.mockResolvedValue([{ id: 'dep-telebirr' }]);
 
     await expect(
       service.approveDeposit('dep-cbe', { approvalPin: '123456' }, 'admin-1'),

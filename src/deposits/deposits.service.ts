@@ -747,9 +747,9 @@ export class DepositsService {
   }
 
   /**
-   * Cross-provider: a reference is globally unique, so an in-flight attempt
-   * under any provider blocks it. Uses the partial unique index
-   * "DepositVerificationAttempt_transactionRef_active_key" (exact match).
+   * Cross-provider: an in-flight attempt under any provider blocks the
+   * reference. Attempts are always stored uppercase (automatic mode only), so
+   * this is an exact match on "DepositVerificationAttempt_transactionRef_idx".
    */
   private async findActiveVerificationAttempt(transactionRef: string) {
     return this.prisma.depositVerificationAttempt.findFirst({
@@ -785,8 +785,47 @@ export class DepositsService {
   }
 
   private async findApprovedDepositByReference(transactionRef: string) {
-    return this.prisma.deposit.findFirst({
-      where: { transactionRef, status: DepositStatus.APPROVED },
+    return this.findDepositByReference(transactionRef, { approvedOnly: true });
+  }
+
+  /**
+   * Cross-provider, case-insensitive lookup by transaction number.
+   *
+   * New references are stored uppercase, but legacy rows may still be in small
+   * letters and are intentionally left untouched, so the comparison is done on
+   * UPPER("transactionRef"). Served by the expression index
+   * "Deposit_transactionRef_upper_idx" (indexed lookup, no table scan).
+   */
+  private async findDepositByReference(
+    transactionRef: string,
+    options: {
+      approvedOnly?: boolean;
+      excludeId?: string;
+      client?: Prisma.TransactionClient;
+    } = {},
+  ): Promise<AdminDepositRecord | null> {
+    const client = options.client ?? this.prisma;
+    const statusFilter = options.approvedOnly
+      ? Prisma.sql`"status" = 'APPROVED'`
+      : Prisma.sql`"status" IN ('PENDING', 'APPROVED')`;
+    const excludeFilter = options.excludeId
+      ? Prisma.sql`AND "id" <> ${options.excludeId}`
+      : Prisma.empty;
+
+    const rows = await client.$queryRaw<{ id: string }[]>`
+      SELECT "id" FROM "Deposit"
+      WHERE UPPER("transactionRef") = ${transactionRef.trim().toUpperCase()}
+        AND ${statusFilter}
+        ${excludeFilter}
+      ORDER BY CASE WHEN "status" = 'APPROVED' THEN 0 ELSE 1 END, "createdAt" ASC
+      LIMIT 1
+    `;
+    if (rows.length === 0) {
+      return null;
+    }
+
+    return client.deposit.findUnique({
+      where: { id: rows[0].id },
       select: adminDepositSelect,
     });
   }
@@ -1702,15 +1741,11 @@ export class DepositsService {
       }
 
       // Last guard against paying the same transaction twice: the reference
-      // must not already be approved under any provider (exact indexed match).
-      const alreadyApproved = await tx.deposit.findFirst({
-        where: {
-          transactionRef: existingDeposit.transactionRef,
-          status: DepositStatus.APPROVED,
-          id: { not: depositId },
-        },
-        select: { id: true, provider: true },
-      });
+      // must not already be approved under any provider or letter case.
+      const alreadyApproved = await this.findDepositByReference(
+        existingDeposit.transactionRef,
+        { approvedOnly: true, excludeId: depositId, client: tx },
+      );
       if (alreadyApproved) {
         throw this.buildDepositException(
           'ALREADY_USED',
@@ -1888,21 +1923,9 @@ export class DepositsService {
     throw this.buildDepositException('ALREADY_USED');
   }
 
-  /**
-   * Cross-provider and exact-match: references are stored uppercase for every
-   * provider, so this is served by the partial unique index
-   * "Deposit_transactionRef_active_key" (no ILIKE / LOWER scans).
-   */
+  /** PENDING or APPROVED deposit with this number: any provider, any letter case. */
   private async findActiveDepositByReference(transactionRef: string) {
-    return this.prisma.deposit.findFirst({
-      where: {
-        transactionRef,
-        status: {
-          in: [DepositStatus.PENDING, DepositStatus.APPROVED],
-        },
-      },
-      select: adminDepositSelect,
-    });
+    return this.findDepositByReference(transactionRef);
   }
 
   private buildDepositException(code: DepositErrorCode, message?: string) {

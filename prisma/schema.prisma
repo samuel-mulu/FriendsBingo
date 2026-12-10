@@ -419,10 +419,12 @@ model BigGameTicketLedger {
 }
 
 /// Ledger records for user deposits.
-/// transactionRef is stored uppercase for every provider. Active deposits (PENDING or APPROVED)
-/// are globally unique per transactionRef across ALL providers via partial unique index
-/// "Deposit_transactionRef_active_key",
+/// Active deposits (PENDING or APPROVED) are globally unique per (provider, transactionRef)
+/// in the database via partial unique index "Deposit_provider_transactionRef_active_key",
 /// preventing double crediting and cross-user receipt claims.
+/// New transactionRefs are stored uppercase for every provider; the application also blocks
+/// reuse across providers and letter case via expression index "Deposit_transactionRef_upper_idx"
+/// on UPPER("transactionRef") (legacy rows are left untouched).
 model Deposit {
   id       String          @id @default(uuid())
   userId   String
@@ -447,7 +449,7 @@ model Deposit {
   verifiedAt DateTime?
   updatedAt  DateTime  @updatedAt
 
-  @@index([transactionRef, status])
+  @@index([provider, transactionRef, status])
   @@index([userId])
   @@index([userId, createdAt])
   @@index([provider])
@@ -493,8 +495,9 @@ model DepositManualApprovalPinConfig {
 /// In-flight automatic Verify.ET work. Separate from Deposit so pending
 /// provider polls never look like approved/manual wallet credits.
 /// In-flight active attempts ('SUBMITTING', 'AWAITING_PROVIDER', 'AMBIGUOUS') are globally unique
-/// per transactionRef (across all providers) via partial unique index
-/// "DepositVerificationAttempt_transactionRef_active_key" to prevent duplicate concurrent submissions.
+/// per (provider, transactionRef) via partial unique index
+/// "DepositVerificationAttempt_provider_transactionRef_active_key" to prevent duplicate concurrent submissions.
+/// The application additionally blocks an active attempt for the same reference under another provider.
 model DepositVerificationAttempt {
   id       String                         @id @default(uuid())
   userId   String
@@ -521,7 +524,8 @@ model DepositVerificationAttempt {
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId, provider, transactionRef])
-  @@index([transactionRef, status])
+  @@index([provider, transactionRef, status])
+  @@index([transactionRef])
   @@index([providerRequestId])
   @@index([expiresAt])
   @@index([status, updatedAt])
