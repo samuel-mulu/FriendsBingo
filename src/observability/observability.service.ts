@@ -8,6 +8,12 @@ import {
   Registry,
 } from 'prom-client';
 import type { Server } from 'socket.io';
+import {
+  type CacheName,
+  type PerfHooksSink,
+  type RowLockName,
+  setPerfHooksSink,
+} from './perf-hooks';
 import { RequestContextService } from './request-context.service';
 
 type SocketAuthType = 'authenticated' | 'guest';
@@ -46,7 +52,7 @@ const ACTIVE_GAME_STATUSES = [
 ];
 
 @Injectable()
-export class ObservabilityService {
+export class ObservabilityService implements PerfHooksSink {
   readonly contentType: string;
   readonly prismaSlowQueryThresholdMs: number;
 
@@ -57,6 +63,11 @@ export class ObservabilityService {
   private readonly lastDisconnectByUserKey = new Map<string, number>();
   private readonly pgPools = new Map<PoolName, Pool>();
   private readonly unscopedRelationCountLoggedAt = new Map<string, number>();
+  private readonly slowQueryLogSampleRate = resolveSlowQueryLogSampleRate();
+  private readonly slowQueryLogMaxPerMinute = resolveSlowQueryLogMaxPerMinute();
+  private slowQueryLogWindowStartedAtMs = 0;
+  private slowQueryLogsInWindow = 0;
+  private slowQueryLogsSuppressed = 0;
   private socketServer: Server | null = null;
 
   private readonly httpRequestsTotal = new Counter({
@@ -170,6 +181,43 @@ export class ObservabilityService {
     registers: [this.registry],
   });
 
+  private readonly cacheEventsTotal = new Counter({
+    name: 'friends_bingo_cache_events_total',
+    help: 'In-process cache events (hit, miss_*, coalesced, store, skip_write, invalidate).',
+    labelNames: ['cache', 'event'] as const,
+    registers: [this.registry],
+  });
+
+  private readonly schedulerTickDuration = new Histogram({
+    name: 'friends_bingo_scheduler_tick_duration_seconds',
+    help: 'In-process scheduler tick duration in seconds.',
+    labelNames: ['job'] as const,
+    buckets: [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30],
+    registers: [this.registry],
+  });
+
+  private readonly schedulerTickSkippedTotal = new Counter({
+    name: 'friends_bingo_scheduler_tick_skipped_total',
+    help: 'Scheduler ticks that fired while the previous tick was still running.',
+    labelNames: ['job'] as const,
+    registers: [this.registry],
+  });
+
+  private readonly rowLockWait = new Histogram({
+    name: 'friends_bingo_row_lock_wait_seconds',
+    help: 'Time to acquire a SELECT ... FOR UPDATE row lock, in seconds.',
+    labelNames: ['lock'] as const,
+    buckets: [0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 15],
+    registers: [this.registry],
+  });
+
+  private readonly postgresBackends = new Gauge({
+    name: 'friends_bingo_postgres_backends',
+    help: 'PostgreSQL client backends of this database by state and wait event type (sampled on scrape).',
+    labelNames: ['state', 'wait_event_type'] as const,
+    registers: [this.registry],
+  });
+
   private readonly postgresPoolClients = new Gauge({
     name: 'friends_bingo_postgres_pool_clients',
     help: 'PostgreSQL pool client counts by pool and state.',
@@ -269,6 +317,26 @@ export class ObservabilityService {
       eventLoopMonitoringPrecision: 20,
     });
     this.contentType = this.registry.contentType;
+    setPerfHooksSink(this);
+  }
+
+  recordCacheEvent(cache: CacheName, event: string): void {
+    this.cacheEventsTotal.inc({ cache, event: sanitizeMetricLabel(event) });
+  }
+
+  observeSchedulerTick(job: string, durationSeconds: number): void {
+    this.schedulerTickDuration.observe(
+      { job: sanitizeMetricLabel(job) },
+      Math.max(durationSeconds, 0),
+    );
+  }
+
+  recordSchedulerTickSkipped(job: string): void {
+    this.schedulerTickSkippedTotal.inc({ job: sanitizeMetricLabel(job) });
+  }
+
+  observeRowLockWait(lock: RowLockName, durationSeconds: number): void {
+    this.rowLockWait.observe({ lock }, Math.max(durationSeconds, 0));
   }
 
   recordHttpRequest(params: {
@@ -332,10 +400,40 @@ export class ObservabilityService {
         model: normalizedModel,
         action: normalizedAction,
       });
-      this.logger.warn(
-        `requestId=${this.requestContext.getRequestIdForLog()} Prisma slow query model=${normalizedModel} action=${normalizedAction} durationMs=${Math.round(durationMs)}`,
-      );
+      if (this.shouldLogSlowQuery()) {
+        const suppressed = this.slowQueryLogsSuppressed;
+        this.slowQueryLogsSuppressed = 0;
+        this.logger.warn(
+          `requestId=${this.requestContext.getRequestIdForLog()} Prisma slow query model=${normalizedModel} action=${normalizedAction} durationMs=${Math.round(durationMs)}${suppressed > 0 ? ` suppressedSinceLastLog=${suppressed}` : ''}`,
+        );
+      } else {
+        this.slowQueryLogsSuppressed += 1;
+      }
     }
+  }
+
+  /**
+   * Slow-query log lines are sampled and capped per minute so a slowdown does
+   * not also flood the logs. The slow-query counter above still counts every
+   * occurrence; the next logged line reports how many were suppressed.
+   */
+  private shouldLogSlowQuery(): boolean {
+    const now = Date.now();
+    if (now - this.slowQueryLogWindowStartedAtMs >= 60_000) {
+      this.slowQueryLogWindowStartedAtMs = now;
+      this.slowQueryLogsInWindow = 0;
+    }
+    if (this.slowQueryLogsInWindow >= this.slowQueryLogMaxPerMinute) {
+      return false;
+    }
+    if (
+      this.slowQueryLogSampleRate < 1 &&
+      Math.random() >= this.slowQueryLogSampleRate
+    ) {
+      return false;
+    }
+    this.slowQueryLogsInWindow += 1;
+    return true;
   }
 
   /**
@@ -502,7 +600,49 @@ export class ObservabilityService {
       this.collectActiveGameMetrics(),
       this.collectPgPoolMetrics(),
       this.collectSocketRoomMetrics(),
+      this.collectPostgresBackendMetrics(),
     ]);
+  }
+
+  /** One small pg_stat_activity aggregate per scrape (no query text read). */
+  private async collectPostgresBackendMetrics(): Promise<void> {
+    const pool = this.pgPools.get('query');
+    if (!pool) {
+      return;
+    }
+
+    try {
+      const result = await pool.query<{
+        state: string;
+        wait_event_type: string;
+        count: string;
+      }>(
+        `SELECT COALESCE(state, 'unknown') AS state,
+                COALESCE(wait_event_type, 'none') AS wait_event_type,
+                COUNT(*)::text AS count
+           FROM pg_stat_activity
+          WHERE datname = current_database()
+            AND backend_type = 'client backend'
+            AND pid <> pg_backend_pid()
+          GROUP BY 1, 2`,
+      );
+      this.postgresBackends.reset();
+      for (const row of result.rows) {
+        this.postgresBackends.set(
+          {
+            state: sanitizeMetricLabel(row.state),
+            wait_event_type: sanitizeMetricLabel(row.wait_event_type),
+          },
+          Number(row.count),
+        );
+      }
+    } catch (error) {
+      this.logger.warn(
+        `Failed to collect postgres backend metrics: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
   }
 
   private async collectActiveGameMetrics(): Promise<void> {
@@ -674,6 +814,16 @@ function sanitizeMetricLabel(value: string): string {
   }
 
   return trimmed.replace(/[^a-z0-9_:/.-]+/g, '_').slice(0, 64) || 'unknown';
+}
+
+function resolveSlowQueryLogSampleRate(): number {
+  const raw = Number(process.env.PERF_SLOW_QUERY_LOG_SAMPLE_RATE ?? 1);
+  return Number.isFinite(raw) && raw >= 0 && raw <= 1 ? raw : 1;
+}
+
+function resolveSlowQueryLogMaxPerMinute(): number {
+  const raw = Number(process.env.PERF_SLOW_QUERY_LOG_MAX_PER_MINUTE ?? 60);
+  return Number.isInteger(raw) && raw >= 0 ? raw : 60;
 }
 
 function resolveSlowQueryThresholdMs(): number {

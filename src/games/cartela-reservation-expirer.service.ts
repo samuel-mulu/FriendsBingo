@@ -15,6 +15,7 @@ import {
   RegistrationStateCacheService,
 } from './registration-state-cache.service';
 import { attachSessionRelationCounts } from './session-relation-counts';
+import { observeSchedulerTick } from '../observability/perf-hooks';
 
 const TICK_MS = 2000;
 const EXPIRE_BATCH_SIZE = 100;
@@ -39,9 +40,9 @@ export class CartelaReservationExpirerService
   ) {}
 
   onModuleInit() {
-    void this.tick();
+    void observeSchedulerTick('reservation_expirer', () => this.tick());
     this.timer = setInterval(() => {
-      void this.tick();
+      void observeSchedulerTick('reservation_expirer', () => this.tick());
     }, TICK_MS);
   }
 

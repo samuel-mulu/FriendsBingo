@@ -6,6 +6,7 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { BingoClaimsService } from './bingo-claims.service';
+import { observeSchedulerTick } from '../observability/perf-hooks';
 
 @Injectable()
 export class BingoClaimRecoveryService
@@ -25,8 +26,11 @@ export class BingoClaimRecoveryService
     // Requires ALL validators to have Stage 2A fencing before enabling.
     if (this.config.get<boolean>('BINGO_CLAIM_RECOVERY_ENABLED') !== true)
       return;
-    void this.tick();
-    this.timer = setInterval(() => void this.tick(), 5000);
+    void observeSchedulerTick('claim_recovery', () => this.tick());
+    this.timer = setInterval(
+      () => void observeSchedulerTick('claim_recovery', () => this.tick()),
+      5000,
+    );
   }
 
   async onModuleDestroy() {

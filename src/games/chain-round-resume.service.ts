@@ -10,6 +10,7 @@ import { AutoCallService } from './auto-call.service';
 import { ChainRoundService } from './chain-round.service';
 import { isChainDebugEnabled } from './chain-round.util';
 import { OperationsCacheService } from './operations-cache.service';
+import { observeSchedulerTick } from '../observability/perf-hooks';
 
 const TICK_MS = 1000;
 
@@ -35,9 +36,9 @@ export class ChainRoundResumeService implements OnModuleInit, OnModuleDestroy {
   ) {}
 
   onModuleInit() {
-    void this.tick();
+    void observeSchedulerTick('chain_round_resume', () => this.tick());
     this.timer = setInterval(() => {
-      void this.tick();
+      void observeSchedulerTick('chain_round_resume', () => this.tick());
     }, TICK_MS);
   }
 

@@ -5,6 +5,7 @@ import {
   OnModuleInit,
 } from '@nestjs/common';
 import { RefreshTokenService } from './refresh-token.service';
+import { observeSchedulerTick } from '../observability/perf-hooks';
 
 const TICK_MS = 24 * 60 * 60 * 1000;
 
@@ -18,9 +19,9 @@ export class RefreshTokenCleanupService
   constructor(private readonly refreshTokenService: RefreshTokenService) {}
 
   onModuleInit() {
-    void this.cleanup();
+    void observeSchedulerTick('refresh_token_cleanup', () => this.cleanup());
     this.timer = setInterval(() => {
-      void this.cleanup();
+      void observeSchedulerTick('refresh_token_cleanup', () => this.cleanup());
     }, TICK_MS);
   }
 

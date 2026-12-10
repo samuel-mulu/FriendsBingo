@@ -20,6 +20,7 @@ import { RealtimeService } from '../realtime/realtime.service';
 
 import { GameTimingConfigService } from '../game-timing-config/game-timing-config.service';
 import { attachSessionRelationCounts } from './session-relation-counts';
+import { observeSchedulerTick } from '../observability/perf-hooks';
 
 export { DEFAULT_AUTO_CALL_INTERVAL_MS } from '../game-timing-config/game-timing-config.defaults';
 const TICK_MS = 1000;
@@ -52,9 +53,9 @@ export class AutoCallService implements OnModuleInit, OnModuleDestroy {
       );
     }
     await this.recoverOrphanedAutoPlayingSessions();
-    void this.tick();
+    void observeSchedulerTick('auto_call', () => this.tick());
     this.timer = setInterval(() => {
-      void this.tick();
+      void observeSchedulerTick('auto_call', () => this.tick());
     }, TICK_MS);
   }
 

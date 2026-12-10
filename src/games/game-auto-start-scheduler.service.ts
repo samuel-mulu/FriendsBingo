@@ -19,6 +19,7 @@ import { GameTimingConfigService } from '../game-timing-config/game-timing-confi
 import { AutoReadyCountdownRepairService } from './auto-ready-countdown-repair.service';
 import { BigGameRoundService } from './big-game-round.service';
 import { PostGameRegistrationOpenerService } from './post-game-registration-opener.service';
+import { observeSchedulerTick } from '../observability/perf-hooks';
 
 const TICK_MS = 2000;
 
@@ -44,9 +45,9 @@ export class GameAutoStartSchedulerService
   ) {}
 
   onModuleInit() {
-    void this.tick();
+    void observeSchedulerTick('auto_start', () => this.tick());
     this.timer = setInterval(() => {
-      void this.tick();
+      void observeSchedulerTick('auto_start', () => this.tick());
     }, TICK_MS);
   }
 

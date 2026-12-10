@@ -8,6 +8,7 @@ import { GameStatus } from '@prisma/client';
 import { ObservabilityService } from '../observability/observability.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { BingoClaimsService } from './bingo-claims.service';
+import { observeSchedulerTick } from '../observability/perf-hooks';
 
 const TICK_MS = 1000;
 
@@ -27,9 +28,9 @@ export class WinnerWindowFinalizerService
   ) {}
 
   onModuleInit() {
-    void this.tick();
+    void observeSchedulerTick('winner_window_finalizer', () => this.tick());
     this.timer = setInterval(() => {
-      void this.tick();
+      void observeSchedulerTick('winner_window_finalizer', () => this.tick());
     }, TICK_MS);
   }
 

@@ -116,6 +116,10 @@ export const envValidationSchema = Joi.object({
   PRISMA_RELATION_COUNT_GUARD: Joi.string()
     .valid('off', 'warn', 'throw')
     .default('warn'),
+  // Slow-query log lines (the slow-query counter is unaffected): fraction
+  // logged, and a per-minute cap.
+  PERF_SLOW_QUERY_LOG_SAMPLE_RATE: Joi.number().min(0).max(1).default(1),
+  PERF_SLOW_QUERY_LOG_MAX_PER_MINUTE: Joi.number().integer().min(0).default(60),
   FIREBASE_PROJECT_ID: Joi.string().required(),
   FIREBASE_CLIENT_EMAIL: Joi.string().email().required(),
   FIREBASE_PRIVATE_KEY: Joi.string().min(1).required(),

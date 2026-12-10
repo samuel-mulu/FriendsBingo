@@ -5,6 +5,7 @@ import {
   OnModuleInit,
 } from '@nestjs/common';
 import { GamePushNotificationsService } from '../notifications/game-push-notifications.service';
+import { observeSchedulerTick } from '../observability/perf-hooks';
 
 const TICK_MS = 60_000;
 
@@ -21,9 +22,9 @@ export class BigGamePushReminderService
   ) {}
 
   onModuleInit() {
-    void this.tick();
+    void observeSchedulerTick('big_game_reminder', () => this.tick());
     this.timer = setInterval(() => {
-      void this.tick();
+      void observeSchedulerTick('big_game_reminder', () => this.tick());
     }, TICK_MS);
   }
 

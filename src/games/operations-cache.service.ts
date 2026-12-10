@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { recordCacheEvent } from '../observability/perf-hooks';
 
 export type OperationsCacheRoleKey = 'player' | 'admin';
 
@@ -38,6 +39,7 @@ export class OperationsCacheService {
   read<T>(roleKey: OperationsCacheRoleKey): T | null {
     const entry = this.cache.get(roleKey);
     if (!entry) {
+      recordCacheEvent('operations', 'miss_empty');
       this.logger.debug?.(
         `[operations_cache] miss role=${roleKey} key=${roleKey} reason=empty`,
       );
@@ -46,6 +48,7 @@ export class OperationsCacheService {
 
     if (Date.now() >= entry.expiresAtMs) {
       this.cache.delete(roleKey);
+      recordCacheEvent('operations', 'miss_expired');
       this.logger.debug?.(
         `[operations_cache] miss role=${roleKey} key=${roleKey} reason=expired`,
       );
@@ -54,12 +57,14 @@ export class OperationsCacheService {
 
     if (entry.generation !== this.generation) {
       this.cache.delete(roleKey);
+      recordCacheEvent('operations', 'miss_generation');
       this.logger.debug?.(
         `[operations_cache] miss role=${roleKey} key=${roleKey} reason=generation`,
       );
       return null;
     }
 
+    recordCacheEvent('operations', 'hit');
     this.logger.debug?.(
       `[operations_cache] hit role=${roleKey} key=${roleKey} ageMs=${Date.now() - (entry.expiresAtMs - OperationsCacheService.TTL_MS)}`,
     );
@@ -72,6 +77,7 @@ export class OperationsCacheService {
     loaderGeneration: number,
   ): boolean {
     if (loaderGeneration !== this.generation) {
+      recordCacheEvent('operations', 'skip_write');
       this.logger.debug?.(
         `[operations_cache] skip_write role=${roleKey} key=${roleKey} loaderGeneration=${loaderGeneration} currentGeneration=${this.generation}`,
       );
@@ -83,6 +89,7 @@ export class OperationsCacheService {
       expiresAtMs: Date.now() + OperationsCacheService.TTL_MS,
       generation: this.generation,
     });
+    recordCacheEvent('operations', 'store');
     this.logger.debug?.(
       `[operations_cache] store role=${roleKey} key=${roleKey} ttlMs=${OperationsCacheService.TTL_MS} generation=${this.generation}`,
     );
@@ -92,6 +99,7 @@ export class OperationsCacheService {
   invalidate(): void {
     this.generation += 1;
     this.cache.clear();
+    recordCacheEvent('operations', 'invalidate');
     this.logger.debug?.(
       `[operations_cache] invalidate generation=${this.generation}`,
     );
@@ -103,6 +111,7 @@ export class OperationsCacheService {
   ): Promise<OperationsCacheLoadResult<T>> {
     const existing = this.inFlight.get(roleKey);
     if (existing) {
+      recordCacheEvent('operations', 'coalesced');
       this.logger.debug?.(
         `[operations_cache] coalesced role=${roleKey} key=${roleKey} loaderGeneration=${existing.generation}`,
       );

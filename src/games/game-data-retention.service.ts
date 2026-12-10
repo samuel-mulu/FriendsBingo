@@ -7,6 +7,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { GameStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { observeSchedulerTick } from '../observability/perf-hooks';
 
 const TICK_MS = 6 * 60 * 60 * 1000;
 const BATCH_SIZE = 500;
@@ -23,9 +24,9 @@ export class GameDataRetentionService implements OnModuleInit, OnModuleDestroy {
   ) {}
 
   onModuleInit() {
-    void this.runRetention();
+    void observeSchedulerTick('data_retention', () => this.runRetention());
     this.timer = setInterval(() => {
-      void this.runRetention();
+      void observeSchedulerTick('data_retention', () => this.runRetention());
     }, TICK_MS);
   }
 

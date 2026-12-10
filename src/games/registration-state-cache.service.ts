@@ -5,6 +5,7 @@ import {
   cartelaPoolForCategory,
   liveCartelaPoolCategoryFilter,
 } from './game-category.util';
+import { recordCacheEvent } from '../observability/perf-hooks';
 
 export const LIVE_REGISTRATION_LOCK_STATUSES = [
   GameStatus.PLAYING,
@@ -68,6 +69,7 @@ export class RegistrationStateCacheService {
   read<T>(sessionId: string): T | null {
     const bucket = this.buckets.get(sessionId);
     if (!bucket?.entry) {
+      recordCacheEvent('registration_state', 'miss_empty');
       this.logger.debug?.(
         `[registration_state_cache] miss sessionId=${sessionId} reason=empty`,
       );
@@ -76,6 +78,7 @@ export class RegistrationStateCacheService {
 
     if (Date.now() >= bucket.entry.expiresAtMs) {
       delete bucket.entry;
+      recordCacheEvent('registration_state', 'miss_expired');
       this.logger.debug?.(
         `[registration_state_cache] miss sessionId=${sessionId} reason=expired`,
       );
@@ -84,12 +87,14 @@ export class RegistrationStateCacheService {
 
     if (bucket.entry.generation !== bucket.generation) {
       delete bucket.entry;
+      recordCacheEvent('registration_state', 'miss_generation');
       this.logger.debug?.(
         `[registration_state_cache] miss sessionId=${sessionId} reason=generation`,
       );
       return null;
     }
 
+    recordCacheEvent('registration_state', 'hit');
     this.logger.debug?.(
       `[registration_state_cache] hit sessionId=${sessionId} generation=${bucket.generation}`,
     );
@@ -99,6 +104,7 @@ export class RegistrationStateCacheService {
   write(sessionId: string, payload: unknown, loaderGeneration: number): boolean {
     const bucket = this.getOrCreateBucket(sessionId);
     if (loaderGeneration !== bucket.generation) {
+      recordCacheEvent('registration_state', 'skip_write');
       this.logger.debug?.(
         `[registration_state_cache] skip_write sessionId=${sessionId} loaderGeneration=${loaderGeneration} currentGeneration=${bucket.generation}`,
       );
@@ -110,6 +116,7 @@ export class RegistrationStateCacheService {
       expiresAtMs: Date.now() + RegistrationStateCacheService.TTL_MS,
       generation: bucket.generation,
     };
+    recordCacheEvent('registration_state', 'store');
     this.logger.debug?.(
       `[registration_state_cache] store sessionId=${sessionId} ttlMs=${RegistrationStateCacheService.TTL_MS} generation=${bucket.generation}`,
     );
@@ -120,6 +127,7 @@ export class RegistrationStateCacheService {
     const bucket = this.getOrCreateBucket(sessionId);
     bucket.generation += 1;
     delete bucket.entry;
+    recordCacheEvent('registration_state', 'invalidate');
     this.logger.debug?.(
       `[registration_state_cache] invalidate sessionId=${sessionId} generation=${bucket.generation}`,
     );
@@ -127,6 +135,7 @@ export class RegistrationStateCacheService {
 
   evict(sessionId: string): void {
     this.buckets.delete(sessionId);
+    recordCacheEvent('registration_state', 'evict');
     this.logger.debug?.(
       `[registration_state_cache] evict sessionId=${sessionId}`,
     );
@@ -159,6 +168,7 @@ export class RegistrationStateCacheService {
     const bucket = this.getOrCreateBucket(sessionId);
     const existing = bucket.inFlight;
     if (existing) {
+      recordCacheEvent('registration_state', 'coalesced');
       this.logger.debug?.(
         `[registration_state_cache] coalesced sessionId=${sessionId} loaderGeneration=${existing.generation}`,
       );
