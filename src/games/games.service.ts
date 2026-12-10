@@ -159,6 +159,7 @@ import {
 import {
   activeCartelaReservationSummarySelect,
   bigGameCurrentSessionSelect,
+  gameSessionListSelect,
   gameSlotBaseSelect,
   gameSessionSelect,
   myGameCartelaSelect,
@@ -5974,16 +5975,21 @@ export class GamesService {
           },
         };
 
-        const [sessions, totalItems] = await Promise.all([
+        const [sessionRows, totalItems] = await Promise.all([
           this.prisma.gameSession.findMany({
             where,
-            select: gameSessionSelect,
+            select: gameSessionListSelect,
             orderBy: { finishedAt: 'desc' },
             skip,
             take,
           }),
           this.prisma.gameSession.count({ where }),
         ]);
+        const sessions = await attachSessionRelationCounts(
+          this.prisma,
+          sessionRows,
+          sessionDisplayCountOptions,
+        );
 
         const sessionIds = sessions.map((session) => session.id);
         const cartelas =
@@ -6188,17 +6194,22 @@ export class GamesService {
     options?: { forPlayer?: boolean },
   ) {
     const { page, pageSize, skip, take } = getPaginationParams(paginationQuery);
-    const sessions = await this.prisma.gameSession.findMany({
+    const sessionRows = await this.prisma.gameSession.findMany({
       where: {
         status: {
           in: [GameStatus.FINISHED, GameStatus.NO_WINNER],
         },
       },
-      select: gameSessionSelect,
+      select: gameSessionListSelect,
       orderBy: { finishedAt: 'desc' },
       skip,
       take,
     });
+    const sessions = await attachSessionRelationCounts(
+      this.prisma,
+      sessionRows,
+      sessionDisplayCountOptions,
+    );
 
     const totalItems = await this.prisma.gameSession.count({
       where: {

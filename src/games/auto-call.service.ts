@@ -19,6 +19,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { RealtimeService } from '../realtime/realtime.service';
 
 import { GameTimingConfigService } from '../game-timing-config/game-timing-config.service';
+import { attachSessionRelationCounts } from './session-relation-counts';
 
 export { DEFAULT_AUTO_CALL_INTERVAL_MS } from '../game-timing-config/game-timing-config.defaults';
 const TICK_MS = 1000;
@@ -200,7 +201,7 @@ export class AutoCallService implements OnModuleInit, OnModuleDestroy {
    */
   async recoverOrphanedAutoPlayingSessions(): Promise<number> {
     try {
-      const orphanedSessions = await this.prisma.gameSession.findMany({
+      const orphanedSessionRows = await this.prisma.gameSession.findMany({
         where: {
           status: GameStatus.PLAYING,
           autoCallEnabled: false,
@@ -224,15 +225,17 @@ export class AutoCallService implements OnModuleInit, OnModuleDestroy {
               autoCallIntervalSeconds: true,
             },
           },
-          _count: {
-            select: { calledNumbers: true },
-          },
         },
       });
 
-      if (orphanedSessions.length === 0) {
+      if (orphanedSessionRows.length === 0) {
         return 0;
       }
+      const orphanedSessions = await attachSessionRelationCounts(
+        this.prisma,
+        orphanedSessionRows,
+        { gameCartelas: false, calledNumbers: true },
+      );
 
       this.logger.warn(
         `[AutoCall] Found ${orphanedSessions.length} orphaned PLAYING session(s) with autoCallEnabled=false. Recovering...`,

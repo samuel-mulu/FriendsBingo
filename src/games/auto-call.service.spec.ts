@@ -16,6 +16,10 @@ describe('AutoCallService - Crash Recovery', () => {
         update: jest.fn().mockResolvedValue({}),
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
+      // Called-number counts are loaded per session id (no list _count).
+      calledNumber: {
+        groupBy: jest.fn().mockResolvedValue([]),
+      },
     };
     gameTimingConfigService = {
       getAutoCallIntervalMs: jest.fn().mockResolvedValue(5000),
@@ -112,6 +116,9 @@ describe('AutoCallService - Crash Recovery', () => {
     };
 
     prisma.gameSession.findMany.mockResolvedValueOnce([fullSession]);
+    prisma.calledNumber.groupBy.mockResolvedValueOnce([
+      { gameSessionId: 'session-full-75', _count: { _all: 75 } },
+    ]);
 
     const recoveredCount = await service.recoverOrphanedAutoPlayingSessions();
 

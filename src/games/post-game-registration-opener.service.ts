@@ -17,6 +17,7 @@ import {
 } from './game-category.util';
 import { buildChainRoundSeedData } from './chain-round.util';
 import { gameSessionSelect } from './games.select';
+import { attachSessionRelationCounts } from './session-relation-counts';
 import { OperationsCacheService } from './operations-cache.service';
 import { RegistrationStateCacheService } from './registration-state-cache.service';
 import { GameLifecycleDebugLogger } from './game-lifecycle-debug-logger.service';
@@ -174,13 +175,6 @@ export class PostGameRegistrationOpenerService {
             operationMode: true,
           },
         },
-        _count: {
-          select: {
-            gameCartelas: {
-              where: { status: { not: 'CANCELLED' } },
-            },
-          },
-        },
       },
     });
 
@@ -192,9 +186,14 @@ export class PostGameRegistrationOpenerService {
 
     if (standardReadyOrdered.length > 0) {
       const headReady = standardReadyOrdered[0];
+      // Counted on tx right before the decision, for only the sessions it
+      // checks (a list `_count` aggregated the whole GameCartela table).
       await this.softRetireEmptyNonHeadReadySessions(
         tx,
-        standardReadyOrdered.slice(1),
+        await attachSessionRelationCounts(tx, standardReadyOrdered.slice(1), {
+          gameCartelas: 'active',
+          calledNumbers: false,
+        }),
       );
 
       if (

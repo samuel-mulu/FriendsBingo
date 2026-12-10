@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { GameStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { GameLifecycleDebugLogger } from './game-lifecycle-debug-logger.service';
+import { attachSessionRelationCounts } from './session-relation-counts';
 import { GameLifecycleService } from './game-lifecycle.service';
 
 /**
@@ -33,7 +34,7 @@ export class GameOperationRepairService {
    * - Slot is in an invalid state for registration
    */
   async findInvalidReadySessions() {
-    const readySessions = await this.prisma.gameSession.findMany({
+    const readySessionRows = await this.prisma.gameSession.findMany({
       where: {
         status: GameStatus.READY,
       },
@@ -42,11 +43,6 @@ export class GameOperationRepairService {
         gameSlotId: true,
         playCode: true,
         createdAt: true,
-        _count: {
-          select: {
-            gameCartelas: true,
-          },
-        },
         gameSlot: {
           select: {
             id: true,
@@ -57,6 +53,11 @@ export class GameOperationRepairService {
         },
       },
     });
+    const readySessions = await attachSessionRelationCounts(
+      this.prisma,
+      readySessionRows,
+      { gameCartelas: 'all', calledNumbers: false },
+    );
 
     const invalidSessions = readySessions.filter((session) => {
       // Missing slot

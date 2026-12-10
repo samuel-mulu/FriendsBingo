@@ -16,6 +16,23 @@ type SessionPayload = Prisma.GameSessionGetPayload<{
   select: typeof gameSessionSelect;
 }>;
 
+/** Only what the Big Game reminder reads (no cartela rows or counts). */
+const bigGameReminderSessionSelect =
+  Prisma.validator<Prisma.GameSessionSelect>()({
+    id: true,
+    gameSlotId: true,
+    playCode: true,
+    prizeAmount: true,
+    scheduledStartAt: true,
+    registrationOpensAt: true,
+    gameSlot: { select: { category: true, fixedPrizeAmount: true } },
+  });
+
+type SessionDataSource = Pick<
+  SessionPayload,
+  'id' | 'gameSlotId' | 'playCode' | 'scheduledStartAt' | 'registrationOpensAt'
+> & { gameSlot: Pick<SessionPayload['gameSlot'], 'category'> };
+
 @Injectable()
 export class GamePushNotificationsService {
   private readonly logger = new Logger(GamePushNotificationsService.name);
@@ -169,7 +186,7 @@ export class GamePushNotificationsService {
         gameSlot: { category: GameCategory.BIG_GAME },
         scheduledStartAt: { not: null },
       },
-      select: gameSessionSelect,
+      select: bigGameReminderSessionSelect,
     });
 
     for (const session of sessions) {
@@ -323,7 +340,7 @@ export class GamePushNotificationsService {
     return `/games?sessionId=${sessionId}`;
   }
 
-  private sessionData(session: SessionPayload) {
+  private sessionData(session: SessionDataSource) {
     return {
       sessionId: session.id,
       slotId: session.gameSlotId,
