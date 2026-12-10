@@ -14,6 +14,7 @@ import {
   isLiveRegistrationLockSourceStatus,
   RegistrationStateCacheService,
 } from './registration-state-cache.service';
+import { attachSessionRelationCounts } from './session-relation-counts';
 
 const TICK_MS = 2000;
 const EXPIRE_BATCH_SIZE = 100;
@@ -120,17 +121,22 @@ export class CartelaReservationExpirerService
       ),
     ];
 
-    const sessions = await this.prisma.gameSession.findMany({
-      where: { id: { in: sessionIds } },
-      select: {
-        id: true,
-        status: true,
-        gameSlotId: true,
-        prizeAmount: true,
-        gameSlot: { select: { category: true } },
-        _count: { select: { gameCartelas: true } },
-      },
-    });
+    // `id IN` + `_count` aggregated the whole GameCartela table; count only
+    // these sessions. 'all' keeps the previous unfiltered count.
+    const sessions = await attachSessionRelationCounts(
+      this.prisma,
+      await this.prisma.gameSession.findMany({
+        where: { id: { in: sessionIds } },
+        select: {
+          id: true,
+          status: true,
+          gameSlotId: true,
+          prizeAmount: true,
+          gameSlot: { select: { category: true } },
+        },
+      }),
+      { gameCartelas: 'all', calledNumbers: false },
+    );
 
     const changesBySessionId = new Map<string, SessionCartelaChange[]>();
     for (const reservation of dueReservations) {
