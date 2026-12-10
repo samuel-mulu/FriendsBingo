@@ -91,6 +91,9 @@ describe('DepositsService LOCAL telebirr', () => {
         findFirst: depositFindFirst,
         create: depositCreate,
       },
+      depositVerificationAttempt: {
+        findFirst: jest.fn(async () => null),
+      },
       $transaction: jest.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
         fn({
           deposit: {

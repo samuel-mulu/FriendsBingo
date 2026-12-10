@@ -129,3 +129,191 @@ describe('DepositsService Idempotent Processing', () => {
     ).rejects.toThrow(ConflictException);
   });
 });
+
+describe('DepositsService cross-provider transaction reference uniqueness', () => {
+  let service: DepositsService;
+  let prismaMock: any;
+  let depositApprovalConfigServiceMock: any;
+  let pinServiceMock: any;
+
+  const deposit = (overrides: Record<string, unknown> = {}) => ({
+    id: 'dep-telebirr',
+    userId: 'user-1',
+    provider: PaymentProvider.TELEBIRR,
+    amount: new Prisma.Decimal(50),
+    transactionRef: 'DFE8V9NO7E',
+    status: DepositStatus.APPROVED,
+    receiptUrl: null,
+    walletTransactionId: null,
+    verifiedData: {},
+    rejectionReason: null,
+    verifyEtRequestId: null,
+    verifyEtRawResponse: null,
+    verifiedAmount: null,
+    verifiedReceiverName: null,
+    createdAt: new Date(),
+    verifiedAt: null,
+    updatedAt: new Date(),
+    user: { id: 'user-1', fullName: 'Player', phoneNumber: '+251911000000' },
+    ...overrides,
+  });
+
+  beforeEach(() => {
+    prismaMock = {
+      deposit: {
+        findFirst: jest.fn().mockResolvedValue(null),
+        findUnique: jest.fn(),
+        create: jest.fn(),
+        updateMany: jest.fn(),
+      },
+      depositVerificationAttempt: {
+        findFirst: jest.fn().mockResolvedValue(null),
+      },
+      $transaction: jest.fn(async (cb: (tx: any) => unknown) => cb(prismaMock)),
+    };
+    depositApprovalConfigServiceMock = {
+      getMode: jest.fn().mockResolvedValue(DepositApprovalMode.MANUAL),
+      recordLookupFailure: jest.fn(),
+    };
+    pinServiceMock = {
+      assertValidApprovalPin: jest.fn().mockResolvedValue(undefined),
+    };
+
+    service = new DepositsService(
+      prismaMock,
+      { creditWallet: jest.fn() } as any,
+      { verifyDeposit: jest.fn() } as any,
+      depositApprovalConfigServiceMock,
+      pinServiceMock,
+      { fetchClientReceipt: jest.fn().mockResolvedValue(null) } as any,
+      { get: jest.fn().mockReturnValue(undefined) } as any,
+      { emitToUser: jest.fn(), emitToAdmin: jest.fn() } as any,
+      { create: jest.fn() } as any,
+    );
+  });
+
+  it('rejects a CBE manual ref in small letters already approved under Telebirr', async () => {
+    prismaMock.deposit.findFirst.mockResolvedValue(deposit());
+
+    await expect(
+      service.createDeposit('user-2', {
+        provider: PaymentProvider.CBE,
+        amount: '50.00',
+        transactionRef: 'dfe8v9no7e',
+      }),
+    ).rejects.toMatchObject({
+      response: expect.objectContaining({ code: 'ALREADY_USED' }),
+    });
+
+    const where = prismaMock.deposit.findFirst.mock.calls[0][0].where;
+    expect(where.transactionRef).toBe('DFE8V9NO7E');
+    expect(where).not.toHaveProperty('provider');
+    expect(prismaMock.deposit.create).not.toHaveBeenCalled();
+  });
+
+  it('returns UNDER_REVIEW when the ref is pending under another provider', async () => {
+    prismaMock.deposit.findFirst.mockResolvedValue(
+      deposit({ userId: 'user-9', status: DepositStatus.PENDING }),
+    );
+
+    await expect(
+      service.createDeposit('user-2', {
+        provider: PaymentProvider.CBE,
+        amount: '50.00',
+        transactionRef: 'dfe8v9no7e',
+      }),
+    ).rejects.toMatchObject({
+      response: expect.objectContaining({ code: 'UNDER_REVIEW' }),
+    });
+  });
+
+  it('does not treat the same user re-sending under a different provider as an idempotent retry', async () => {
+    prismaMock.deposit.findFirst.mockResolvedValue(deposit());
+
+    await expect(
+      service.createDeposit('user-1', {
+        provider: PaymentProvider.CBE,
+        amount: '50.00',
+        transactionRef: 'DFE8V9NO7E',
+      }),
+    ).rejects.toThrow(ConflictException);
+  });
+
+  it('blocks a manual submit while another provider has an in-flight automatic attempt', async () => {
+    prismaMock.depositVerificationAttempt.findFirst.mockResolvedValue({
+      id: 'att-1',
+      userId: 'user-1',
+      provider: PaymentProvider.TELEBIRR,
+      transactionRef: 'DFE8V9NO7E',
+      status: 'AWAITING_PROVIDER',
+      expiresAt: new Date(Date.now() + 60_000),
+    });
+
+    await expect(
+      service.createDeposit('user-1', {
+        provider: PaymentProvider.CBE,
+        amount: '50.00',
+        transactionRef: 'dfe8v9no7e',
+      }),
+    ).rejects.toMatchObject({
+      response: expect.objectContaining({ code: 'UNDER_REVIEW' }),
+    });
+    expect(prismaMock.deposit.create).not.toHaveBeenCalled();
+  });
+
+  it('stores CBE manual refs uppercase and keeps the typed value', async () => {
+    prismaMock.deposit.create.mockImplementation(async ({ data }: any) =>
+      deposit({
+        ...data,
+        id: 'dep-cbe',
+        userId: 'user-2',
+        status: DepositStatus.PENDING,
+      }),
+    );
+
+    await service.createDeposit('user-2', {
+      provider: PaymentProvider.CBE,
+      amount: '50.00',
+      transactionRef: 'fHCxyU3pPQIUBir8hu',
+    });
+
+    const data = prismaMock.deposit.create.mock.calls[0][0].data;
+    expect(data.transactionRef).toBe('FHCXYU3PPQIUBIR8HU');
+    expect(data.verifiedData.originalTransactionRef).toBe('fHCxyU3pPQIUBir8hu');
+  });
+
+  it('check-ref reports ALREADY_USED across providers', async () => {
+    prismaMock.deposit.findFirst.mockResolvedValue(deposit());
+
+    const result = await service.checkDepositReference('user-2', {
+      provider: PaymentProvider.CBE,
+      transactionRef: 'dfe8v9no7e',
+    });
+
+    expect(result.code).toBe('ALREADY_USED');
+  });
+
+  it('admin approve is blocked when the ref is already approved under another provider', async () => {
+    prismaMock.deposit.findUnique.mockResolvedValue(
+      deposit({
+        id: 'dep-cbe',
+        provider: PaymentProvider.CBE,
+        status: DepositStatus.PENDING,
+      }),
+    );
+    prismaMock.deposit.findFirst.mockResolvedValue({
+      id: 'dep-telebirr',
+      provider: PaymentProvider.TELEBIRR,
+    });
+
+    await expect(
+      service.approveDeposit('dep-cbe', { approvalPin: '123456' }, 'admin-1'),
+    ).rejects.toMatchObject({
+      response: expect.objectContaining({
+        code: 'ALREADY_USED',
+        message: expect.stringContaining('TELEBIRR'),
+      }),
+    });
+    expect(prismaMock.deposit.updateMany).not.toHaveBeenCalled();
+  });
+});

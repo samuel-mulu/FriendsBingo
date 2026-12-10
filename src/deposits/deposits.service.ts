@@ -52,7 +52,10 @@ import {
   logDepositVerificationEvent,
   maskDepositRef,
 } from './deposit-verification.observability';
-import { canonicalizeDepositTransactionRef } from './deposit-transaction-reference';
+import {
+  canonicalizeDepositTransactionRef,
+  resolveDepositTransactionRef,
+} from './deposit-transaction-reference';
 import { CheckDepositReferenceDto } from './dto/check-deposit-reference.dto';
 import { ApproveDepositDto } from './dto/approve-deposit.dto';
 import { CreateDepositDto } from './dto/create-deposit.dto';
@@ -62,6 +65,7 @@ import { ReportTelebirrLookupFailureDto } from './dto/report-telebirr-lookup-fai
 import { TelebirrReceiptParseStatus } from './dto/telebirr-receipt-parse-status.enum';
 import { serializeAdminDeposit, serializeDeposit } from './deposits.mapper';
 import {
+  AdminDepositRecord,
   adminDepositSelect,
   depositSelect,
   updatableDepositStatuses,
@@ -124,6 +128,20 @@ export class DepositsService {
         `Idempotent retry for deposit ref=${transactionRef} by user ${userId}. Returning existing deposit with status ${existing.status}`,
       );
       return serializeDeposit(existing);
+    }
+
+    if (
+      approvalMode === DepositApprovalMode.MANUAL ||
+      approvalMode === DepositApprovalMode.LOCAL
+    ) {
+      // The automatic path checks in-flight attempts inside
+      // runAutomaticVerification; manual/local must not race an in-flight
+      // automatic verification of the same reference under any provider.
+      await this.assertNoForeignActiveAttempt(
+        userId,
+        createDepositDto.provider,
+        transactionRef,
+      );
     }
 
     if (approvalMode === DepositApprovalMode.MANUAL) {
@@ -325,10 +343,7 @@ export class DepositsService {
       ? await this.prisma.depositVerificationAttempt.findUnique({
           where: { id: params.resumeAttemptId },
         })
-      : await this.findActiveVerificationAttempt(
-          params.provider,
-          params.transactionRef,
-        );
+      : await this.findActiveVerificationAttempt(params.transactionRef);
 
     if (attempt) {
       attempt = await this.expireAttemptIfNeeded(attempt);
@@ -337,7 +352,10 @@ export class DepositsService {
       }
     }
 
-    if (attempt && attempt.userId !== params.userId) {
+    if (
+      attempt &&
+      (attempt.userId !== params.userId || attempt.provider !== params.provider)
+    ) {
       throw this.buildDepositException('UNDER_REVIEW');
     }
 
@@ -576,21 +594,11 @@ export class DepositsService {
   }): Promise<
     ReturnType<typeof serializeDeposit> | PendingDepositVerificationResponse
   > {
-    const existingApproved = await this.prisma.deposit.findFirst({
-      where: {
-        provider: params.provider,
-        transactionRef: params.transactionRef,
-        status: DepositStatus.APPROVED,
-      },
-      select: adminDepositSelect,
-    });
+    const existingApproved = await this.findApprovedDepositByReference(
+      params.transactionRef,
+    );
     if (existingApproved) {
-      await this.markAttemptSucceeded(
-        params.attempt.id,
-        existingApproved.id,
-        params.correlationId,
-      );
-      return serializeDeposit(existingApproved);
+      return this.settleAttemptWithExistingApproved(params, existingApproved);
     }
 
     const claim = await this.prisma.depositVerificationAttempt.updateMany({
@@ -622,21 +630,11 @@ export class DepositsService {
           }
         }
       }
-      const racedApproved = await this.prisma.deposit.findFirst({
-        where: {
-          provider: params.provider,
-          transactionRef: params.transactionRef,
-          status: DepositStatus.APPROVED,
-        },
-        select: adminDepositSelect,
-      });
+      const racedApproved = await this.findApprovedDepositByReference(
+        params.transactionRef,
+      );
       if (racedApproved) {
-        await this.markAttemptSucceeded(
-          params.attempt.id,
-          racedApproved.id,
-          params.correlationId,
-        );
-        return serializeDeposit(racedApproved);
+        return this.settleAttemptWithExistingApproved(params, racedApproved);
       }
       // Winner is still creating the deposit — recoverable, do not credit again.
       return this.toPendingVerificationResponse(
@@ -676,21 +674,11 @@ export class DepositsService {
         (error instanceof Prisma.PrismaClientKnownRequestError &&
           error.code === 'P2002')
       ) {
-        const racedApproved = await this.prisma.deposit.findFirst({
-          where: {
-            provider: params.provider,
-            transactionRef: params.transactionRef,
-            status: DepositStatus.APPROVED,
-          },
-          select: adminDepositSelect,
-        });
+        const racedApproved = await this.findApprovedDepositByReference(
+          params.transactionRef,
+        );
         if (racedApproved) {
-          await this.markAttemptSucceeded(
-            params.attempt.id,
-            racedApproved.id,
-            params.correlationId,
-          );
-          return serializeDeposit(racedApproved);
+          return this.settleAttemptWithExistingApproved(params, racedApproved);
         }
       }
 
@@ -758,18 +746,90 @@ export class DepositsService {
     });
   }
 
-  private async findActiveVerificationAttempt(
-    provider: PaymentProvider,
-    transactionRef: string,
-  ) {
+  /**
+   * Cross-provider: a reference is globally unique, so an in-flight attempt
+   * under any provider blocks it. Uses the partial unique index
+   * "DepositVerificationAttempt_transactionRef_active_key" (exact match).
+   */
+  private async findActiveVerificationAttempt(transactionRef: string) {
     return this.prisma.depositVerificationAttempt.findFirst({
       where: {
-        provider,
         transactionRef,
         status: { in: ACTIVE_VERIFICATION_ATTEMPT_STATUSES },
       },
       orderBy: { createdAt: 'desc' },
     });
+  }
+
+  /**
+   * Manual/local submits must not race an in-flight automatic verification of
+   * the same reference owned by another user or submitted under another
+   * provider.
+   */
+  private async assertNoForeignActiveAttempt(
+    userId: string,
+    provider: PaymentProvider,
+    transactionRef: string,
+  ): Promise<void> {
+    const found = await this.findActiveVerificationAttempt(transactionRef);
+    if (!found) {
+      return;
+    }
+    const attempt = await this.expireAttemptIfNeeded(found);
+    if (
+      ACTIVE_VERIFICATION_ATTEMPT_STATUSES.includes(attempt.status) &&
+      (attempt.userId !== userId || attempt.provider !== provider)
+    ) {
+      throw this.buildDepositException('UNDER_REVIEW');
+    }
+  }
+
+  private async findApprovedDepositByReference(transactionRef: string) {
+    return this.prisma.deposit.findFirst({
+      where: { transactionRef, status: DepositStatus.APPROVED },
+      select: adminDepositSelect,
+    });
+  }
+
+  /**
+   * An APPROVED deposit already exists for this reference. Only when it belongs
+   * to the same user and provider is it this attempt's own result (idempotent
+   * success); otherwise the reference was used elsewhere and this attempt fails.
+   */
+  private async settleAttemptWithExistingApproved(
+    params: {
+      attempt: DepositVerificationAttempt;
+      userId: string;
+      provider: PaymentProvider;
+      correlationId: string;
+    },
+    existing: AdminDepositRecord,
+  ) {
+    if (
+      existing.userId === params.userId &&
+      existing.provider === params.provider
+    ) {
+      await this.markAttemptSucceeded(
+        params.attempt.id,
+        existing.id,
+        params.correlationId,
+      );
+      return serializeDeposit(existing);
+    }
+
+    await this.prisma.depositVerificationAttempt.updateMany({
+      where: {
+        id: params.attempt.id,
+        status: { in: ACTIVE_VERIFICATION_ATTEMPT_STATUSES },
+      },
+      data: {
+        status: DepositVerificationAttemptStatus.FAILED,
+        lastErrorCode: 'ALREADY_USED',
+        lastErrorMessage: DEPOSIT_ERROR_MESSAGES.ALREADY_USED,
+        correlationId: params.correlationId,
+      },
+    });
+    throw this.buildDepositException('ALREADY_USED');
   }
 
   private async createVerificationAttempt(params: {
@@ -804,11 +864,13 @@ export class DepositsService {
         error.code === 'P2002'
       ) {
         const existing = await this.findActiveVerificationAttempt(
-          params.provider,
           params.transactionRef,
         );
         if (existing) {
-          if (existing.userId !== params.userId) {
+          if (
+            existing.userId !== params.userId ||
+            existing.provider !== params.provider
+          ) {
             throw this.buildDepositException('UNDER_REVIEW');
           }
           return existing;
@@ -972,6 +1034,15 @@ export class DepositsService {
     transactionRef: string;
     createDepositDto: CreateDepositDto;
   }) {
+    // Keep the reference exactly as typed: CBE mobile receipt tokens are
+    // case-sensitive, and the stored transactionRef is uppercase.
+    const originalTransactionRef = resolveDepositTransactionRef({
+      provider: params.provider,
+      approvalMode: DepositApprovalMode.MANUAL,
+      transactionRef: params.createDepositDto.transactionRef,
+      cbeReceiptBaseUrl: this.getCbeReceiptBaseUrl(),
+    })?.original;
+
     try {
       const deposit = await this.prisma.deposit.create({
         data: {
@@ -988,6 +1059,10 @@ export class DepositsService {
           verifiedData: {
             verificationSource: 'manual.pending',
             approvalModeAtSubmit: 'manual',
+            ...(originalTransactionRef &&
+            originalTransactionRef !== params.transactionRef
+              ? { originalTransactionRef }
+              : {}),
             ...(params.createDepositDto.clientReceipt
               ? {
                   clientReceipt: params.createDepositDto
@@ -1012,14 +1087,12 @@ export class DepositsService {
         error instanceof Prisma.PrismaClientKnownRequestError &&
         error.code === 'P2002'
       ) {
-        const existing = await this.prisma.deposit.findFirst({
-          where: {
-            provider: params.provider,
-            transactionRef: params.transactionRef,
-          },
-          select: adminDepositSelect,
-        });
-        if (existing && existing.userId === params.userId) {
+        const existing = await this.ensureReferenceAvailable(
+          params.provider,
+          params.transactionRef,
+          params.userId,
+        );
+        if (existing) {
           this.logger.log(
             `Idempotent retry for manual deposit ref=${params.transactionRef} by user ${params.userId}. Returning existing deposit with status ${existing.status}`,
           );
@@ -1156,10 +1229,7 @@ export class DepositsService {
     );
     this.ensureTransactionRefFormat(transactionRef);
 
-    const existing = await this.findActiveDepositByReference(
-      checkDepositReferenceDto.provider,
-      transactionRef,
-    );
+    const existing = await this.findActiveDepositByReference(transactionRef);
 
     if (existing?.status === DepositStatus.PENDING) {
       return {
@@ -1588,14 +1658,12 @@ export class DepositsService {
         error instanceof Prisma.PrismaClientKnownRequestError &&
         error.code === 'P2002'
       ) {
-        const existing = await this.prisma.deposit.findFirst({
-          where: {
-            provider: params.provider,
-            transactionRef: params.transactionRef,
-          },
-          select: adminDepositSelect,
-        });
-        if (existing && existing.userId === params.userId) {
+        const existing = await this.ensureReferenceAvailable(
+          params.provider,
+          params.transactionRef,
+          params.userId,
+        );
+        if (existing) {
           this.logger.log(
             `Idempotent retry for approved deposit ref=${params.transactionRef} by user ${params.userId}. Returning existing deposit with status ${existing.status}`,
           );
@@ -1631,6 +1699,23 @@ export class DepositsService {
 
       if (!updatableDepositStatuses.includes(existingDeposit.status)) {
         throw new BadRequestException('Deposit cannot be approved');
+      }
+
+      // Last guard against paying the same transaction twice: the reference
+      // must not already be approved under any provider (exact indexed match).
+      const alreadyApproved = await tx.deposit.findFirst({
+        where: {
+          transactionRef: existingDeposit.transactionRef,
+          status: DepositStatus.APPROVED,
+          id: { not: depositId },
+        },
+        select: { id: true, provider: true },
+      });
+      if (alreadyApproved) {
+        throw this.buildDepositException(
+          'ALREADY_USED',
+          `This transaction number was already approved (${alreadyApproved.provider}).`,
+        );
       }
 
       const updateResult = await tx.deposit.updateMany({
@@ -1781,15 +1866,18 @@ export class DepositsService {
     transactionRef: string,
     userId?: string,
   ) {
-    const existing = await this.findActiveDepositByReference(
-      provider,
-      transactionRef,
-    );
+    const existing = await this.findActiveDepositByReference(transactionRef);
     if (!existing) {
       return null;
     }
 
-    if (userId && existing.userId === userId) {
+    // Idempotent retry only for the same user re-sending under the same
+    // provider; the same reference under another provider is a reuse.
+    if (
+      userId &&
+      existing.userId === userId &&
+      existing.provider === provider
+    ) {
       return existing;
     }
 
@@ -1800,13 +1888,14 @@ export class DepositsService {
     throw this.buildDepositException('ALREADY_USED');
   }
 
-  private async findActiveDepositByReference(
-    provider: PaymentProvider,
-    transactionRef: string,
-  ) {
+  /**
+   * Cross-provider and exact-match: references are stored uppercase for every
+   * provider, so this is served by the partial unique index
+   * "Deposit_transactionRef_active_key" (no ILIKE / LOWER scans).
+   */
+  private async findActiveDepositByReference(transactionRef: string) {
     return this.prisma.deposit.findFirst({
       where: {
-        provider,
         transactionRef,
         status: {
           in: [DepositStatus.PENDING, DepositStatus.APPROVED],

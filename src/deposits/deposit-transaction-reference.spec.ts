@@ -1,5 +1,8 @@
 import { DepositApprovalMode, PaymentProvider } from '@prisma/client';
-import { canonicalizeDepositTransactionRef } from './deposit-transaction-reference';
+import {
+  canonicalizeDepositTransactionRef,
+  resolveDepositTransactionRef,
+} from './deposit-transaction-reference';
 
 describe('canonicalizeDepositTransactionRef', () => {
   const cbeReceiptBaseUrl = 'https://mbreciept.cbe.com.et/receipt';
@@ -21,19 +24,47 @@ describe('canonicalizeDepositTransactionRef', () => {
     expect(canonicalize(' ft26152zn0xy ')).toBe('FT26152ZN0XY');
   });
 
-  it('preserves a case-sensitive CBE mobile receipt token', () => {
-    expect(canonicalize('fHCxyU3pPQIUBir8hu')).toBe('fHCxyU3pPQIUBir8hu');
+  it('uppercases a CBE mobile receipt token in manual mode', () => {
+    expect(canonicalize('fHCxyU3pPQIUBir8hu')).toBe('FHCXYU3PPQIUBIR8HU');
   });
 
-  it('canonicalizes path and query URLs to the same token', () => {
+  it('uppercases any CBE manual reference, not only FT ones', () => {
+    expect(canonicalize('dfe8v9no7e')).toBe('DFE8V9NO7E');
+  });
+
+  it('gives the same canonical ref as Telebirr for the same letters', () => {
+    expect(canonicalize('dfE8v9no7e')).toBe(
+      canonicalize(
+        'dfE8v9no7e',
+        PaymentProvider.TELEBIRR,
+        DepositApprovalMode.LOCAL,
+      ),
+    );
+  });
+
+  it('canonicalizes path and query URLs to the same uppercase token', () => {
     const token = 'fHCxyU3pPQIUBir8hu';
 
     expect(canonicalize(`${cbeReceiptBaseUrl}/${token}?utm_source=share`)).toBe(
-      token,
+      'FHCXYU3PPQIUBIR8HU',
     );
     expect(canonicalize(`https://mbreciept.cbe.com.et/?id=${token}`)).toBe(
-      token,
+      'FHCXYU3PPQIUBIR8HU',
     );
+  });
+
+  it('keeps the typed token as the original value', () => {
+    expect(
+      resolveDepositTransactionRef({
+        provider: PaymentProvider.CBE,
+        approvalMode: DepositApprovalMode.MANUAL,
+        transactionRef: `${cbeReceiptBaseUrl}/fHCxyU3pPQIUBir8hu`,
+        cbeReceiptBaseUrl,
+      }),
+    ).toEqual({
+      canonical: 'FHCXYU3PPQIUBIR8HU',
+      original: 'fHCxyU3pPQIUBir8hu',
+    });
   });
 
   it('rejects non-official CBE receipt URLs', () => {

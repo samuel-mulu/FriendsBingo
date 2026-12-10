@@ -9,9 +9,21 @@ export interface CanonicalizeDepositReferenceInput {
   cbeReceiptBaseUrl: string;
 }
 
-export function canonicalizeDepositTransactionRef(
+export interface CanonicalDepositReference {
+  /** Uppercase reference used for storage and duplicate checks (all providers). */
+  canonical: string;
+  /** Reference exactly as entered (after trimming / URL extraction), before uppercasing. */
+  original: string;
+}
+
+/**
+ * Every provider's reference is stored and compared in uppercase so that one
+ * transaction number can only be used once, regardless of letter case or the
+ * provider it is submitted under.
+ */
+export function resolveDepositTransactionRef(
   input: CanonicalizeDepositReferenceInput,
-): string | null {
+): CanonicalDepositReference | null {
   const trimmed = input.transactionRef.trim();
   if (!trimmed) {
     return null;
@@ -28,14 +40,19 @@ export function canonicalizeDepositTransactionRef(
       return null;
     }
 
-    return reference.toUpperCase().startsWith('FT')
-      ? reference.toUpperCase()
-      : reference;
+    return { canonical: reference.toUpperCase(), original: reference };
   }
 
-  // Existing behavior for every non-CBE-manual path.
   const normalized = trimmed.toUpperCase();
-  return REFERENCE_PATTERN.test(normalized) ? normalized : null;
+  return REFERENCE_PATTERN.test(normalized)
+    ? { canonical: normalized, original: trimmed }
+    : null;
+}
+
+export function canonicalizeDepositTransactionRef(
+  input: CanonicalizeDepositReferenceInput,
+): string | null {
+  return resolveDepositTransactionRef(input)?.canonical ?? null;
 }
 
 function isUrlInput(value: string): boolean {
