@@ -30,7 +30,12 @@ import {
   withTerminalSessionContextForAdminSlot,
   withTerminalSessionContextForPlayerSlot,
 } from './games.mapper';
-import { gameSessionSelect, gameSlotSelect } from './games.select';
+import {
+  gameSessionSelect,
+  gameSlotBaseSelect,
+  type GameSlotRecord,
+} from './games.select';
+import { attachLatestSession } from './game-slot-loader';
 import { OperationsCacheService } from './operations-cache.service';
 import {
   isLiveRegistrationLockSourceStatus,
@@ -200,9 +205,7 @@ export class GameLifecycleService {
       cancelledSession: Prisma.GameSessionGetPayload<{
         select: typeof gameSessionSelect;
       }>;
-      updatedSlot: Prisma.GameSlotGetPayload<{
-        select: typeof gameSlotSelect;
-      }> | null;
+      updatedSlot: GameSlotRecord | null;
       openedRegistration: OpenedRegistrationTransition | null;
       refundedUserIds: string[];
       refundedCount: number;
@@ -419,10 +422,13 @@ export class GameLifecycleService {
           throw new NotFoundException('Session not found after cancel');
         }
 
-        const updatedSlot = await tx.gameSlot.findUnique({
-          where: { id: session.gameSlotId },
-          select: gameSlotSelect,
-        });
+        const updatedSlot = await attachLatestSession(
+          tx,
+          await tx.gameSlot.findUnique({
+            where: { id: session.gameSlotId },
+            select: gameSlotBaseSelect,
+          }),
+        );
 
         return {
           previousStatus: session.status,
@@ -629,9 +635,7 @@ export class GameLifecycleService {
       cancelledSession: Prisma.GameSessionGetPayload<{
         select: typeof gameSessionSelect;
       }>;
-      updatedSlot: Prisma.GameSlotGetPayload<{
-        select: typeof gameSlotSelect;
-      }> | null;
+      updatedSlot: GameSlotRecord | null;
       refundedCount: number;
     },
     reason: GameCancelReason,

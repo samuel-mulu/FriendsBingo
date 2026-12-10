@@ -70,6 +70,8 @@ describe('GamesService.createGameSlot transaction boundary', () => {
     let auditDbClient: unknown;
 
     const tx = {
+      // Slot loader: latest-session lookup (a new slot has none).
+      $queryRaw: jest.fn(() => Promise.resolve([])),
       gameSession: {
         findFirst: jest.fn(async () => options?.existingBigGame ?? null),
         create: jest.fn(async () => ({ id: sessionId })),

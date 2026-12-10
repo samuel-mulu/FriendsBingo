@@ -66,6 +66,7 @@ import {
   attachSessionRelationCounts,
   attachSessionRelationCountsToOne,
 } from './session-relation-counts';
+import { attachLatestSession, attachLatestSessions } from './game-slot-loader';
 import { lockGameSessionRow, lockGameSlotRow } from './game-row-lock';
 import {
   BULK_COMMIT_CHUNK_SIZE,
@@ -158,7 +159,7 @@ import {
 import {
   activeCartelaReservationSummarySelect,
   bigGameCurrentSessionSelect,
-  gameSlotSelect,
+  gameSlotBaseSelect,
   gameSessionSelect,
   myGameCartelaSelect,
   operationsGameSlotSelect,
@@ -442,7 +443,7 @@ export class GamesService {
           gameRule.id,
         );
 
-        const createdSlot = await tx.gameSlot.create({
+        const createdSlotRow = await tx.gameSlot.create({
           data: {
             staticCode,
             name: gameRule.name,
@@ -480,8 +481,9 @@ export class GamesService {
             registrationDurationSeconds,
             autoCallIntervalSeconds,
           },
-          select: gameSlotSelect,
+          select: gameSlotBaseSelect,
         });
+        const [createdSlot] = await attachLatestSessions(tx, [createdSlotRow]);
 
         let createdAutoSessionId: string | null = null;
 
@@ -815,10 +817,11 @@ export class GamesService {
       return sessionPayload;
     }
 
-    const updatedSlot = await this.prisma.gameSlot.findUnique({
+    const updatedSlotRow = await this.prisma.gameSlot.findUnique({
       where: { id: slotId },
-      select: gameSlotSelect,
+      select: gameSlotBaseSelect,
     });
+    const updatedSlot = await attachLatestSession(this.prisma, updatedSlotRow);
 
     if (!updatedSlot) {
       throw new NotFoundException(
@@ -846,12 +849,13 @@ export class GamesService {
       GameStatus.CHECKING,
     ];
     const where = { status: { in: activeStatuses } };
-    const slots = await this.prisma.gameSlot.findMany({
+    const slotRows = await this.prisma.gameSlot.findMany({
       where,
-      select: gameSlotSelect,
+      select: gameSlotBaseSelect,
       skip,
       take,
     });
+    const slots = await attachLatestSessions(this.prisma, slotRows);
 
     const totalItems = await this.prisma.gameSlot.count({ where });
     const sortedSlots = this.sortOperationalSlots(slots);
@@ -896,10 +900,14 @@ export class GamesService {
       }
     });
 
-    const updatedSlots = await this.prisma.gameSlot.findMany({
+    const updatedSlotRows = await this.prisma.gameSlot.findMany({
       where: { id: { in: slotIds } },
-      select: gameSlotSelect,
+      select: gameSlotBaseSelect,
     });
+    const updatedSlots = await attachLatestSessions(
+      this.prisma,
+      updatedSlotRows,
+    );
 
     updatedSlots.forEach((slot) => {
       const payload = serializeGameSlot(slot);
@@ -1124,11 +1132,12 @@ export class GamesService {
     }
 
     const updatedSlot = await this.prisma.$transaction(async (tx) => {
-      const savedSlot = await tx.gameSlot.update({
+      const savedSlotRow = await tx.gameSlot.update({
         where: { id: slotId },
         data: { entryFee },
-        select: gameSlotSelect,
+        select: gameSlotBaseSelect,
       });
+      const [savedSlot] = await attachLatestSessions(tx, [savedSlotRow]);
 
       await tx.gameSession.updateMany({
         where: {
@@ -1235,14 +1244,15 @@ export class GamesService {
     }
 
     const updatedSlot = await this.prisma.$transaction(async (tx) => {
-      const savedSlot = await tx.gameSlot.update({
+      const savedSlotRow = await tx.gameSlot.update({
         where: { id: slotId },
         data: {
           entryFee: economics.entryFee,
           prizePerCartela: economics.prizePerCartela,
         },
-        select: gameSlotSelect,
+        select: gameSlotBaseSelect,
       });
+      const [savedSlot] = await attachLatestSessions(tx, [savedSlotRow]);
 
       await tx.gameSession.updateMany({
         where: {
@@ -3267,10 +3277,11 @@ export class GamesService {
         });
       }
 
-      return tx.gameSlot.findUnique({
+      const updatedSlotRow = await tx.gameSlot.findUnique({
         where: { id: slotId },
-        select: gameSlotSelect,
+        select: gameSlotBaseSelect,
       });
+      return attachLatestSession(tx, updatedSlotRow);
     });
 
     this.operationsCacheService.invalidate();
@@ -3303,13 +3314,14 @@ export class GamesService {
   }
 
   async getAvailableSlots() {
-    const slots = await this.prisma.gameSlot.findMany({
+    const slotRows = await this.prisma.gameSlot.findMany({
       where: {
         status: GameStatus.NEXT,
       },
-      select: gameSlotSelect,
+      select: gameSlotBaseSelect,
       orderBy: { sortOrder: 'asc' },
     });
+    const slots = await attachLatestSessions(this.prisma, slotRows);
 
     return slots.map(serializeGameSlotForPlayer);
   }
@@ -5331,10 +5343,11 @@ export class GamesService {
   }
 
   async getSlotDetail(slotId: string) {
-    const slot = await this.prisma.gameSlot.findUnique({
+    const slotRow = await this.prisma.gameSlot.findUnique({
       where: { id: slotId },
-      select: gameSlotSelect,
+      select: gameSlotBaseSelect,
     });
+    const slot = await attachLatestSession(this.prisma, slotRow);
     if (!slot) throw new NotFoundException('Slot not found');
     return serializeGameSlotForPlayer(slot);
   }

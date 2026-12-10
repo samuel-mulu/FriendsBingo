@@ -54,9 +54,10 @@ import { buildSessionWinnerResults } from '../games/session-winner-results.build
 import {
   gameSessionListSelect,
   gameSessionSelect,
-  gameSlotSelect,
+  gameSlotBaseSelect,
   sessionDisplayCountOptions,
 } from '../games/games.select';
+import { attachLatestSession } from '../games/game-slot-loader';
 import { attachSessionRelationCountsToOne } from '../games/session-relation-counts';
 import { PrismaService } from '../prisma/prisma.service';
 import { RealtimeService } from '../realtime/realtime.service';
@@ -900,10 +901,13 @@ export class GameEngineService {
       playerPayload,
     );
 
-    const updatedSlot = await this.prisma.gameSlot.findUnique({
-      where: { id: updatedSession.gameSlotId },
-      select: gameSlotSelect,
-    });
+    const updatedSlot = await attachLatestSession(
+      this.prisma,
+      await this.prisma.gameSlot.findUnique({
+        where: { id: updatedSession.gameSlotId },
+        select: gameSlotBaseSelect,
+      }),
+    );
 
     if (!updatedSlot) return;
 

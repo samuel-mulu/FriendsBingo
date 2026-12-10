@@ -378,6 +378,8 @@ describe('Chain Game round parity & snapshot completeness', () => {
       gameSlot: {
         findUnique: jest.fn().mockResolvedValue(null),
       },
+      // Slot loader: latest-session lookup (the emitted slot has none).
+      $queryRaw: jest.fn().mockResolvedValue([]),
       gameSessionRoundResult: {
         findFirst: jest.fn().mockResolvedValue(null),
       },

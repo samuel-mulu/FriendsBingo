@@ -1,7 +1,8 @@
 import {
   gameSessionListSelect,
   gameSessionSelect,
-  gameSlotSelect,
+  gameSlotBaseSelect,
+  slotLatestSessionSelect,
   operationsSnapshotSessionListSelect,
   operationsSnapshotSessionSelect,
   registrationSessionMetricsSelect,
@@ -52,13 +53,30 @@ describe('findUnscopedRelationCount', () => {
   });
 
   it('flags a nested GameSlot.sessions _count on any operation', () => {
+    // The pre-F4 slot select: latest session nested with a relation _count.
+    const legacyGameSlotSelect = {
+      ...gameSlotBaseSelect,
+      sessions: {
+        orderBy: { createdAt: 'desc' as const },
+        take: 1,
+        select: {
+          ...slotLatestSessionSelect,
+          _count: { select: { gameCartelas: true, calledNumbers: true } },
+        },
+      },
+    };
     for (const operation of ['findUnique', 'findMany', 'update', 'create']) {
       expect(
         findUnscopedRelationCount('GameSlot', operation, {
-          select: gameSlotSelect,
+          select: legacyGameSlotSelect,
         }),
       ).toBe('GameSlot.sessions._count');
     }
+    expect(
+      findUnscopedRelationCount('GameSlot', 'findMany', {
+        select: gameSlotBaseSelect,
+      }),
+    ).toBeNull();
   });
 
   it('ignores other models, missing args and selects without _count', () => {

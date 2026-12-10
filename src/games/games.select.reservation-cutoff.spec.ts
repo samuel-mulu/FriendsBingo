@@ -2,11 +2,7 @@ import {
   CaptureColumnType,
   createSqlCaptureClient,
 } from '../../test/utils/prisma-sql-capture';
-import {
-  gameSessionSelect,
-  gameSlotSelect,
-  sessionCartelaSummarySelect,
-} from './games.select';
+import { gameSessionSelect, sessionCartelaSummarySelect } from './games.select';
 
 /**
  * The active-reservation filter used to bind `new Date()` once at module load,
@@ -45,13 +41,7 @@ describe('games.select active reservation cutoff', () => {
   }
 
   it('builds a fresh cutoff on every read for every shared select', () => {
-    const latestSessionSelect = gameSlotSelect.sessions.select;
-
-    for (const select of [
-      gameSessionSelect,
-      latestSessionSelect,
-      sessionCartelaSummarySelect,
-    ]) {
+    for (const select of [gameSessionSelect, sessionCartelaSummarySelect]) {
       jest.setSystemTime(T1);
       expect(reservationCutoff(select)).toEqual(T1);
       jest.setSystemTime(T2);

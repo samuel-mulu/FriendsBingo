@@ -19,7 +19,7 @@ const gameRuleSummarySelect = Prisma.validator<Prisma.GameRuleSelect>()({
   sortOrder: true,
 });
 
-const gameSlotBaseSelect = Prisma.validator<Prisma.GameSlotSelect>()({
+export const gameSlotBaseSelect = Prisma.validator<Prisma.GameSlotSelect>()({
   id: true,
   staticCode: true,
   name: true,
@@ -141,59 +141,37 @@ export type ChainRoundResultRecord = Prisma.GameSessionRoundResultGetPayload<{
   select: typeof chainRoundResultSelect;
 }>;
 
-const slotLatestSessionSelect = Prisma.validator<Prisma.GameSessionSelect>()({
-  id: true,
-  gameSlotId: true,
-  playCode: true,
-  entryFee: true,
-  prizePerCartela: true,
-  companyFeePerCartela: true,
-  prizeAmount: true,
-  companyRevenue: true,
-  status: true,
-  startedAt: true,
-  finishedAt: true,
-  winnerCartelaId: true,
-  noWinnerGraceEndsAt: true,
-  noWinnerReason: true,
-  winnerWindowStartedAt: true,
-  winnerWindowEndsAt: true,
-  prizeFinalizedAt: true,
-  registrationOpensAt: true,
-  scheduledStartAt: true,
-  nextRoundStartsAt: true,
-  roundIndex: true,
-  createdAt: true,
-  updatedAt: true,
-  _count: {
-    select: {
-      gameCartelas: activeGameCartelasCountFilter,
-      calledNumbers: true,
-    },
-  },
-  gameCartelas: {
-    select: registeredCartelaSummarySelect,
-    where: {
-      status: {
-        not: 'CANCELLED',
-      },
-    },
-  },
-  // Getter: the expiry cutoff must be "now" when each query is built, not
-  // when this module was loaded.
-  get gameCartelaReservations() {
-    return activeCartelaReservationsRelation();
-  },
-});
-
-export const gameSlotSelect = Prisma.validator<Prisma.GameSlotSelect>()({
-  ...gameSlotBaseSelect,
-  sessions: {
-    orderBy: { createdAt: 'desc' },
-    take: 1,
-    select: slotLatestSessionSelect,
-  },
-});
+/**
+ * The latest session of a slot as `serializeGameSlot` reads it: scalars only.
+ * Counts are attached separately and nested cartela / reservation lists are
+ * not loaded (no slot payload reads them). Loaded by game-slot-loader.ts.
+ */
+export const slotLatestSessionSelect =
+  Prisma.validator<Prisma.GameSessionSelect>()({
+    id: true,
+    gameSlotId: true,
+    playCode: true,
+    entryFee: true,
+    prizePerCartela: true,
+    companyFeePerCartela: true,
+    prizeAmount: true,
+    companyRevenue: true,
+    status: true,
+    startedAt: true,
+    finishedAt: true,
+    winnerCartelaId: true,
+    noWinnerGraceEndsAt: true,
+    noWinnerReason: true,
+    winnerWindowStartedAt: true,
+    winnerWindowEndsAt: true,
+    prizeFinalizedAt: true,
+    registrationOpensAt: true,
+    scheduledStartAt: true,
+    nextRoundStartsAt: true,
+    roundIndex: true,
+    createdAt: true,
+    updatedAt: true,
+  });
 
 export const gameSessionSelect = Prisma.validator<Prisma.GameSessionSelect>()({
   id: true,
@@ -271,9 +249,21 @@ export const sessionDisplayCountOptions = {
 /** `gameSessionSelect` for findFirst / findMany: counts attached separately. */
 export const gameSessionListSelect = withoutRelationCount(gameSessionSelect);
 
-export type GameSlotRecord = Prisma.GameSlotGetPayload<{
-  select: typeof gameSlotSelect;
+export type GameSlotBaseRecord = Prisma.GameSlotGetPayload<{
+  select: typeof gameSlotBaseSelect;
 }>;
+
+export type SlotLatestSessionRecord = Prisma.GameSessionGetPayload<{
+  select: typeof slotLatestSessionSelect;
+}> & { _count: { gameCartelas: number; calledNumbers: number } };
+
+/**
+ * A slot with its most recent session (by createdAt, any status) or none,
+ * as returned by `attachLatestSessions` (game-slot-loader.ts).
+ */
+export type GameSlotRecord = GameSlotBaseRecord & {
+  sessions: SlotLatestSessionRecord[];
+};
 
 export type GameSessionRecord = Prisma.GameSessionGetPayload<{
   select: typeof gameSessionSelect;

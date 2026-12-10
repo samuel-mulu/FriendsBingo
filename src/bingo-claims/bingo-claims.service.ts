@@ -52,7 +52,8 @@ import {
   ChainRoundService,
 } from '../games/chain-round.service';
 import { PostGameRegistrationOpenerService } from '../games/post-game-registration-opener.service';
-import { gameSessionSelect, gameSlotSelect } from '../games/games.select';
+import { gameSessionSelect, gameSlotBaseSelect } from '../games/games.select';
+import { attachLatestSession } from '../games/game-slot-loader';
 import { OperationsCacheService } from '../games/operations-cache.service';
 import { lockGameSessionRow, lockUserRow } from '../games/game-row-lock';
 import { GamePushNotificationsService } from '../notifications/game-push-notifications.service';
@@ -3842,10 +3843,11 @@ export class BingoClaimsService {
       return;
     }
 
-    const updatedSlot = await this.prisma.gameSlot.findUnique({
+    const updatedSlotRow = await this.prisma.gameSlot.findUnique({
       where: { id: updatedSession.gameSlotId },
-      select: gameSlotSelect,
+      select: gameSlotBaseSelect,
     });
+    const updatedSlot = await attachLatestSession(this.prisma, updatedSlotRow);
 
     if (!updatedSlot) {
       this.logger.warn(
