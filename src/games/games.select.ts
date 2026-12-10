@@ -84,6 +84,22 @@ export const activeCartelaReservationSummarySelect =
     },
   });
 
+/**
+ * Relation args for reservations that are still holding a cartela. Builds a
+ * fresh `expiresAt` cutoff on every call.
+ */
+function activeCartelaReservationsRelation() {
+  return {
+    select: activeCartelaReservationSummarySelect,
+    where: {
+      status: 'ACTIVE' as const,
+      expiresAt: {
+        gt: new Date(),
+      },
+    },
+  };
+}
+
 export type ActiveCartelaReservationSummaryRecord =
   Prisma.GameCartelaReservationGetPayload<{
     select: typeof activeCartelaReservationSummarySelect;
@@ -162,14 +178,10 @@ const slotLatestSessionSelect = Prisma.validator<Prisma.GameSessionSelect>()({
       },
     },
   },
-  gameCartelaReservations: {
-    select: activeCartelaReservationSummarySelect,
-    where: {
-      status: 'ACTIVE',
-      expiresAt: {
-        gt: new Date(),
-      },
-    },
+  // Getter: the expiry cutoff must be "now" when each query is built, not
+  // when this module was loaded.
+  get gameCartelaReservations() {
+    return activeCartelaReservationsRelation();
   },
 });
 
@@ -231,14 +243,10 @@ export const gameSessionSelect = Prisma.validator<Prisma.GameSessionSelect>()({
       },
     },
   },
-  gameCartelaReservations: {
-    select: activeCartelaReservationSummarySelect,
-    where: {
-      status: 'ACTIVE',
-      expiresAt: {
-        gt: new Date(),
-      },
-    },
+  // Getter: the expiry cutoff must be "now" when each query is built, not
+  // when this module was loaded.
+  get gameCartelaReservations() {
+    return activeCartelaReservationsRelation();
   },
   _count: {
     select: {
@@ -475,7 +483,9 @@ export const sessionCartelaSummarySelect =
   Prisma.validator<Prisma.GameSessionSelect>()({
     id: true,
     gameCartelas: gameSessionSelect.gameCartelas,
-    gameCartelaReservations: gameSessionSelect.gameCartelaReservations,
+    get gameCartelaReservations() {
+      return activeCartelaReservationsRelation();
+    },
   });
 
 export type OperationsSessionBaseRecord = Prisma.GameSessionGetPayload<{
