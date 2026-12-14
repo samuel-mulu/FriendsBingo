@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { GameStatus } from '@prisma/client';
 import type { Pool } from 'pg';
 import {
   collectDefaultMetrics,
@@ -7,7 +8,7 @@ import {
   Histogram,
   Registry,
 } from 'prom-client';
-import type { Server } from 'socket.io';
+import { Namespace, type Server } from 'socket.io';
 import {
   type CacheName,
   type PerfHooksSink,
@@ -43,12 +44,12 @@ const ROOM_TYPES: readonly RoomType[] = [
 ];
 const SOCKET_RECONNECT_WINDOW_MS = 60_000;
 const UNSCOPED_RELATION_COUNT_LOG_INTERVAL_MS = 60_000;
-const ACTIVE_GAME_STATUSES = [
-  'NEXT',
-  'READY',
-  'PLAYING',
-  'CHECKING',
-  'WINNER_WINDOW',
+const ACTIVE_GAME_STATUSES: GameStatus[] = [
+  GameStatus.NEXT,
+  GameStatus.READY,
+  GameStatus.PLAYING,
+  GameStatus.CHECKING,
+  GameStatus.WINNER_WINDOW,
 ];
 
 @Injectable()
@@ -68,7 +69,8 @@ export class ObservabilityService implements PerfHooksSink {
   private slowQueryLogWindowStartedAtMs = 0;
   private slowQueryLogsInWindow = 0;
   private slowQueryLogsSuppressed = 0;
-  private socketServer: Server | null = null;
+  // A namespaced gateway (/realtime) binds its Namespace, not the root Server.
+  private socketServer: Server | Namespace | null = null;
 
   private readonly httpRequestsTotal = new Counter({
     name: 'friends_bingo_http_requests_total',
@@ -470,7 +472,7 @@ export class ObservabilityService implements PerfHooksSink {
     this.pgPools.set('transaction', pools.transaction);
   }
 
-  bindSocketServer(server: Server): void {
+  bindSocketServer(server: Server | Namespace): void {
     this.socketServer = server;
   }
 
@@ -596,12 +598,27 @@ export class ObservabilityService implements PerfHooksSink {
   }
 
   private async collectSnapshotMetrics(): Promise<void> {
-    await Promise.all([
-      this.collectActiveGameMetrics(),
-      this.collectPgPoolMetrics(),
-      this.collectSocketRoomMetrics(),
-      this.collectPostgresBackendMetrics(),
-    ]);
+    const collectors = {
+      active_games: () => this.collectActiveGameMetrics(),
+      pg_pool: () => this.collectPgPoolMetrics(),
+      socket_rooms: () => this.collectSocketRoomMetrics(),
+      postgres_backends: () => this.collectPostgresBackendMetrics(),
+    };
+    const results = await Promise.allSettled(
+      Object.values(collectors).map((collect) => collect()),
+    );
+    Object.keys(collectors).forEach((name, index) => {
+      const result = results[index];
+      if (result.status === 'rejected') {
+        this.logger.warn(
+          `Failed to collect ${name} metrics: ${
+            result.reason instanceof Error
+              ? result.reason.message
+              : String(result.reason)
+          }`,
+        );
+      }
+    });
   }
 
   /** One small pg_stat_activity aggregate per scrape (no query text read). */
@@ -637,6 +654,8 @@ export class ObservabilityService implements PerfHooksSink {
         );
       }
     } catch (error) {
+      // No stale series: a failed scrape must not look like a healthy one.
+      this.postgresBackends.reset();
       this.logger.warn(
         `Failed to collect postgres backend metrics: ${
           error instanceof Error ? error.message : String(error)
@@ -654,11 +673,11 @@ export class ObservabilityService implements PerfHooksSink {
     try {
       const [slotResult, sessionResult] = await Promise.all([
         pool.query<{ count: string }>(
-          'SELECT COUNT(*)::text AS count FROM "GameSlot" WHERE "status" = ANY($1::text[])',
+          'SELECT COUNT(*)::text AS count FROM "GameSlot" WHERE "status" = ANY($1::"GameStatus"[])',
           [ACTIVE_GAME_STATUSES],
         ),
         pool.query<{ count: string }>(
-          'SELECT COUNT(*)::text AS count FROM "GameSession" WHERE "status" = ANY($1::text[])',
+          'SELECT COUNT(*)::text AS count FROM "GameSession" WHERE "status" = ANY($1::"GameStatus"[])',
           [ACTIVE_GAME_STATUSES],
         ),
       ]);
@@ -666,6 +685,9 @@ export class ObservabilityService implements PerfHooksSink {
       this.activeGameSlots.set(Number(slotResult.rows[0]?.count ?? 0));
       this.activeGameSessions.set(Number(sessionResult.rows[0]?.count ?? 0));
     } catch (error) {
+      // NaN, not the last value or 0: the count is unknown.
+      this.activeGameSlots.set(Number.NaN);
+      this.activeGameSessions.set(Number.NaN);
       this.logger.warn(
         `Failed to collect active game metrics: ${
           error instanceof Error ? error.message : String(error)
@@ -694,18 +716,13 @@ export class ObservabilityService implements PerfHooksSink {
   }
 
   private async collectSocketRoomMetrics(): Promise<void> {
+    // Reset first and set only after counting: a failure leaves no series.
     this.socketRoomsActive.reset();
     this.socketRoomMembers.reset();
 
-    for (const roomType of ROOM_TYPES) {
-      this.socketRoomsActive.set({ room_type: roomType }, 0);
-      this.socketRoomMembers.set({ room_type: roomType }, 0);
-    }
-
     const server = this.socketServer;
-    if (!server) {
-      return;
-    }
+    const namespace = server instanceof Namespace ? server : server?.sockets;
+    const adapter = namespace?.adapter;
 
     const roomCounts = new Map<RoomType, number>();
     const memberCounts = new Map<RoomType, number>();
@@ -714,8 +731,8 @@ export class ObservabilityService implements PerfHooksSink {
       memberCounts.set(roomType, 0);
     }
 
-    for (const [roomName, members] of server.sockets.adapter.rooms.entries()) {
-      if (server.sockets.adapter.sids.has(roomName)) {
+    for (const [roomName, members] of adapter?.rooms.entries() ?? []) {
+      if (adapter?.sids.has(roomName)) {
         continue;
       }
 
