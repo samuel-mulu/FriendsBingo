@@ -5,6 +5,7 @@ import {
 } from '@prisma/client';
 import { BingoClaimsService } from './bingo-claims.service';
 import { GameRuleEvaluationService } from '../game-rules/game-rule-evaluation.service';
+import { GameTimingConfigService } from '../game-timing-config/game-timing-config.service';
 
 /** Persistence is deterministic; evaluation, window transitions and finalizers are real. */
 describe('automatic claim persisted receipt snapshot', () => {
@@ -299,5 +300,33 @@ describe('automatic claim persisted receipt snapshot', () => {
       'Winner window has already closed',
     );
     expect(f.tx.bingoClaim.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('reads expired timing config through the claim transaction, never the global client', async () => {
+    const f = fixture();
+    const globalRead = jest.fn(() => {
+      throw new Error('global prisma must not be used');
+    });
+    const timing = new GameTimingConfigService(
+      { gameTimingConfig: { findUnique: globalRead } } as never,
+      {} as never,
+    );
+    const txRead = jest.fn(async () => null);
+    Object.assign(f.tx, { gameTimingConfig: { findUnique: txRead } });
+    f.internal.gameTimingConfigService = timing;
+    const getters = [
+      jest.spyOn(timing, 'getAutoCallIntervalMs'),
+      jest.spyOn(timing, 'getWinnerWindowDurationMs'),
+      jest.spyOn(timing, 'getWinnerWindowClaimGraceMs'),
+    ];
+
+    const result = await f.validate();
+
+    expect(result.claim.status).toBe(BingoClaimStatus.VALID);
+    for (const getter of getters) {
+      expect(getter).toHaveBeenCalledWith(f.tx);
+    }
+    expect(txRead).toHaveBeenCalled();
+    expect(globalRead).not.toHaveBeenCalled();
   });
 });

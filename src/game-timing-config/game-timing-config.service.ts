@@ -35,6 +35,8 @@ import {
 
 const CACHE_TTL_MS = 30_000;
 
+type PrismaDbClient = Prisma.TransactionClient | PrismaService;
+
 const gameTimingConfigSelect = {
   id: true,
   registrationDurationSeconds: true,
@@ -61,6 +63,8 @@ const gameTimingConfigSelect = {
 export class GameTimingConfigService {
   private cachedConfig: GameTimingConfigRecord | null = null;
   private cacheExpiresAt = 0;
+  // Bumped around updateConfig: a read that overlaps an update is not cached.
+  private cacheGeneration = 0;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -76,28 +80,28 @@ export class GameTimingConfigService {
     return this.toPlayerSubset(config);
   }
 
-  async getRegistrationDurationSeconds(): Promise<number> {
-    const config = await this.getConfig();
+  async getRegistrationDurationSeconds(db?: PrismaDbClient): Promise<number> {
+    const config = await this.getConfig(db);
     return config.registrationDurationSeconds;
   }
 
-  async getAutoCallIntervalSeconds(): Promise<number> {
-    const config = await this.getConfig();
+  async getAutoCallIntervalSeconds(db?: PrismaDbClient): Promise<number> {
+    const config = await this.getConfig(db);
     return config.autoCallIntervalSeconds;
   }
 
-  async getAutoCallIntervalMs(): Promise<number> {
-    const seconds = await this.getAutoCallIntervalSeconds();
+  async getAutoCallIntervalMs(db?: PrismaDbClient): Promise<number> {
+    const seconds = await this.getAutoCallIntervalSeconds(db);
     return seconds * 1000;
   }
 
-  async getWinnerWindowDurationMs(): Promise<number> {
-    const config = await this.getConfig();
+  async getWinnerWindowDurationMs(db?: PrismaDbClient): Promise<number> {
+    const config = await this.getConfig(db);
     return config.winnerWindowSeconds * 1000;
   }
 
-  async getWinnerWindowClaimGraceMs(): Promise<number> {
-    const config = await this.getConfig();
+  async getWinnerWindowClaimGraceMs(db?: PrismaDbClient): Promise<number> {
+    const config = await this.getConfig(db);
     return config.winnerWindowClaimGraceMs;
   }
 
@@ -111,8 +115,8 @@ export class GameTimingConfigService {
     return config.bulkSelectionHoldSeconds * 1000;
   }
 
-  async getFinishedResultDisplaySeconds(): Promise<number> {
-    const config = await this.getConfig();
+  async getFinishedResultDisplaySeconds(db?: PrismaDbClient): Promise<number> {
+    const config = await this.getConfig(db);
     return Math.max(
       config.finishedResultDisplaySeconds,
       DEFAULT_FINISHED_RESULT_DISPLAY_SECONDS,
@@ -161,7 +165,8 @@ export class GameTimingConfigService {
     const current = await this.getConfig();
     this.validateNormalDefaultEconomicsUpdate(dto, current);
 
-    const updated = await this.prisma.$transaction(async (tx) => {
+    this.cacheGeneration += 1;
+    const write = this.prisma.$transaction(async (tx) => {
       const row = await tx.gameTimingConfig.upsert({
         where: { id: GAME_TIMING_CONFIG_ID },
         create: {
@@ -188,24 +193,38 @@ export class GameTimingConfigService {
 
       return row ? this.mapConfigRow(row) : this.getFallbackConfig();
     });
+    const updated = await write.finally(() => {
+      this.cacheGeneration += 1;
+    });
 
     this.setCache(updated);
     return updated;
   }
 
-  private async getConfig(): Promise<GameTimingConfigRecord> {
+  /**
+   * Inside a transaction, pass its client: a cache miss must not ask the pool
+   * for a second connection while the caller holds row locks. Caching that
+   * read is safe because callers' transactions never write this row, so under
+   * READ COMMITTED they can only read committed config.
+   */
+  private async getConfig(
+    db: PrismaDbClient = this.prisma,
+  ): Promise<GameTimingConfigRecord> {
     const now = Date.now();
     if (this.cachedConfig && now < this.cacheExpiresAt) {
       return this.cachedConfig;
     }
 
-    const row = await this.prisma.gameTimingConfig.findUnique({
+    const generation = this.cacheGeneration;
+    const row = await db.gameTimingConfig.findUnique({
       where: { id: GAME_TIMING_CONFIG_ID },
       select: gameTimingConfigSelect,
     });
 
     const config = row ? this.mapConfigRow(row) : this.getFallbackConfig();
-    this.setCache(config);
+    if (generation === this.cacheGeneration) {
+      this.setCache(config);
+    }
     return config;
   }
 

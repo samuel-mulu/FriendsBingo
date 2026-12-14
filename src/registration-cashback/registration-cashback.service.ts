@@ -46,7 +46,7 @@ export class RegistrationCashbackService {
     if (count <= 0) {
       return;
     }
-    const config = await this.configService.getEffectiveConfig();
+    const config = await this.configService.getEffectiveConfig(db);
     if (!config.enabled) {
       return;
     }

@@ -16,6 +16,8 @@ import { RegistrationCashbackTier } from './registration-cashback.types';
 
 const CACHE_TTL_MS = 30_000;
 
+type PrismaDbClient = Prisma.TransactionClient | PrismaService;
+
 const configSelect = {
   id: true,
   enabled: true,
@@ -48,6 +50,8 @@ export class RegistrationCashbackConfigService {
     tiers: RegistrationCashbackTier[];
   } | null = null;
   private cacheExpiresAt = 0;
+  // Bumped around updateConfig: a read that overlaps an update is not cached.
+  private cacheGeneration = 0;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -64,7 +68,13 @@ export class RegistrationCashbackConfigService {
     return { enabled, tiers };
   }
 
-  async getEffectiveConfig(): Promise<{
+  /**
+   * Inside a transaction, pass its client: a cache miss must not ask the pool
+   * for a second connection while the caller holds row locks. Caching that
+   * read is safe because callers' transactions never write this row, so under
+   * READ COMMITTED they can only read committed config.
+   */
+  async getEffectiveConfig(db: PrismaDbClient = this.prisma): Promise<{
     enabled: boolean;
     tiers: RegistrationCashbackTier[];
   }> {
@@ -73,11 +83,14 @@ export class RegistrationCashbackConfigService {
       return this.cachedConfig;
     }
 
-    const row = await this.loadConfigRow();
+    const generation = this.cacheGeneration;
+    const row = await this.loadConfigRow(db);
     const tiers = parseTiersFromJson(row.tiers);
     const effective = { enabled: row.enabled, tiers };
-    this.cachedConfig = effective;
-    this.cacheExpiresAt = now + CACHE_TTL_MS;
+    if (generation === this.cacheGeneration) {
+      this.cachedConfig = effective;
+      this.cacheExpiresAt = now + CACHE_TTL_MS;
+    }
     return effective;
   }
 
@@ -95,7 +108,8 @@ export class RegistrationCashbackConfigService {
         : parseTiersFromJson(current.tiers);
     validateTierOrdering(nextTiers);
 
-    const updated = await this.prisma.$transaction(async (tx) => {
+    this.cacheGeneration += 1;
+    const write = this.prisma.$transaction(async (tx) => {
       const row = await tx.registrationCashbackConfig.upsert({
         where: { id: REGISTRATION_CASHBACK_CONFIG_ID },
         create: {
@@ -125,14 +139,19 @@ export class RegistrationCashbackConfigService {
 
       return row;
     });
+    const updated = await write.finally(() => {
+      this.cacheGeneration += 1;
+    });
 
     this.cachedConfig = null;
     return this.toAdminResponse(updated);
   }
 
-  private async loadConfigRow(): Promise<ConfigRecord> {
+  private async loadConfigRow(
+    db: PrismaDbClient = this.prisma,
+  ): Promise<ConfigRecord> {
     try {
-      const row = await this.prisma.registrationCashbackConfig.findUnique({
+      const row = await db.registrationCashbackConfig.findUnique({
         where: { id: REGISTRATION_CASHBACK_CONFIG_ID },
         select: configSelect,
       });

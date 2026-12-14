@@ -3010,9 +3010,9 @@ export class BingoClaimsService {
       winnerWindowDurationMs,
       winnerWindowClaimGraceMs,
     ] = await Promise.all([
-      this.gameTimingConfigService.getAutoCallIntervalMs(),
-      this.gameTimingConfigService.getWinnerWindowDurationMs(),
-      this.gameTimingConfigService.getWinnerWindowClaimGraceMs(),
+      this.gameTimingConfigService.getAutoCallIntervalMs(tx),
+      this.gameTimingConfigService.getWinnerWindowDurationMs(tx),
+      this.gameTimingConfigService.getWinnerWindowClaimGraceMs(tx),
     ]);
 
     // Acceptance owns the authoritative snapshot. A recorded empty receipt

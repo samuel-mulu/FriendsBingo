@@ -109,7 +109,7 @@ export class PostGameRegistrationOpenerService {
       // Client-only finished-review hold; scheduler ticks may still defer
       // opening until finishedResultDisplaySeconds after FINISHED.
       const finishedResultDisplaySeconds =
-        await this.gameTimingConfigService.getFinishedResultDisplaySeconds();
+        await this.gameTimingConfigService.getFinishedResultDisplaySeconds(tx);
       const graceCutoff = new Date(
         Date.now() - finishedResultDisplaySeconds * 1000,
       );
@@ -146,9 +146,9 @@ export class PostGameRegistrationOpenerService {
     }
 
     const registrationDurationSeconds =
-      await this.gameTimingConfigService.getRegistrationDurationSeconds();
+      await this.gameTimingConfigService.getRegistrationDurationSeconds(tx);
     const autoCallIntervalSeconds =
-      await this.gameTimingConfigService.getAutoCallIntervalSeconds();
+      await this.gameTimingConfigService.getAutoCallIntervalSeconds(tx);
     const scheduledStartAt =
       activeSession == null
         ? new Date(Date.now() + registrationDurationSeconds * 1000)

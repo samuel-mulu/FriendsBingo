@@ -1,5 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { GameStatus } from '@prisma/client';
+import { GameStatus, Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { GameLifecycleDebugLogger } from './game-lifecycle-debug-logger.service';
 import { attachSessionRelationCounts } from './session-relation-counts';
@@ -259,11 +259,14 @@ export class GameOperationRepairService {
    *
    * Used to prevent creating orphan READY sessions.
    */
-  async isSlotValidForReadySession(slotId: string): Promise<{
+  async isSlotValidForReadySession(
+    slotId: string,
+    db: Prisma.TransactionClient | PrismaService = this.prisma,
+  ): Promise<{
     valid: boolean;
     reason?: string;
   }> {
-    const slot = await this.prisma.gameSlot.findUnique({
+    const slot = await db.gameSlot.findUnique({
       where: { id: slotId },
       select: {
         id: true,

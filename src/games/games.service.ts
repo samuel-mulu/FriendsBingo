@@ -7222,7 +7222,7 @@ export class GamesService {
         }
 
         const slotValidation =
-          await this.repairService.isSlotValidForReadySession(slotId);
+          await this.repairService.isSlotValidForReadySession(slotId, tx);
         if (!slotValidation.valid) {
           this.lifecycleLogger?.invalidSessionCreationBlocked?.({
             slotId,
