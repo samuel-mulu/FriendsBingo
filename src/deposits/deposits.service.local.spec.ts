@@ -6,6 +6,10 @@ import {
   PaymentProvider,
   Prisma,
 } from '@prisma/client';
+import type {
+  DepositAccountsReader,
+  ResolvedDepositAccount,
+} from '../deposit-accounts/deposit-accounts.types';
 import { DepositApprovalConfigService } from '../deposit-approval-config/deposit-approval-config.service';
 import { TelebirrReceiptFetchService } from '../deposit-approval-config/telebirr-receipt-fetch.service';
 import { AuditLogService } from '../common/services/audit-log.service';
@@ -30,6 +34,7 @@ describe('DepositsService LOCAL telebirr', () => {
   function createService(options?: {
     creditWallet?: jest.Mock;
     fetchResult?: typeof validClientReceipt | null | 'throw';
+    depositAccounts?: DepositAccountsReader;
   }) {
     const creditWallet =
       options?.creditWallet ?? jest.fn(async () => 'wallet-tx-1');
@@ -178,6 +183,7 @@ describe('DepositsService LOCAL telebirr', () => {
       auditLogService,
       notificationsService,
       userActionRateLimitService,
+      options?.depositAccounts,
     );
 
     return {
@@ -287,5 +293,88 @@ describe('DepositsService LOCAL telebirr', () => {
 
     expect(creditWallet).not.toHaveBeenCalled();
     expect(depositCreate).not.toHaveBeenCalled();
+  });
+
+  describe('accounts from the admin dashboard', () => {
+    const HOUR = 60 * 60 * 1000;
+
+    function telebirrAccount(
+      accountNumber: string,
+      overrides: Partial<ResolvedDepositAccount> = {},
+    ): ResolvedDepositAccount {
+      return {
+        id: accountNumber,
+        key: accountNumber,
+        provider: PaymentProvider.TELEBIRR,
+        label: null,
+        accountNumber,
+        receiverName: 'Yonas shiferaw yowhans',
+        receiverPhoneLast4: accountNumber.slice(-4),
+        accountSuffix: null,
+        isActive: true,
+        deactivatedAt: null,
+        createdAt: null,
+        source: 'database',
+        ...overrides,
+      };
+    }
+
+    /** Mirrors DepositAccountsService: a disabled account is accepted for 24 h. */
+    function readerWithRetired(retiredHoursAgo: number) {
+      const active = telebirrAccount('0911110000', {
+        receiverName: 'New owner',
+      });
+      const retired = telebirrAccount('0952723287', {
+        isActive: false,
+        deactivatedAt: new Date(Date.now() - retiredHoursAgo * HOUR),
+      });
+      const getAcceptedAccounts = jest.fn(() =>
+        Promise.resolve(retiredHoursAgo < 24 ? [active, retired] : [active]),
+      );
+      const reader: DepositAccountsReader = {
+        getDisplayAccounts: () => Promise.resolve([active]),
+        getAcceptedAccounts,
+        getReportAccounts: () => Promise.resolve([active, retired]),
+      };
+      return { reader, getAcceptedAccounts };
+    }
+
+    it('approves a receipt paid to an account disabled 23 hours ago', async () => {
+      const { reader, getAcceptedAccounts } = readerWithRetired(23);
+      const { service, creditWallet } = createService({
+        depositAccounts: reader,
+      });
+
+      const result = await service.createDeposit('user-1', {
+        provider: PaymentProvider.TELEBIRR,
+        amount: '10',
+        transactionRef: 'DGS1BJ2WJ3',
+        receiptParseStatus: TelebirrReceiptParseStatus.PARSED,
+        clientReceipt: validClientReceipt,
+      });
+
+      expect('status' in result && result.status).toBe(DepositStatus.APPROVED);
+      expect(creditWallet).toHaveBeenCalledTimes(1);
+      expect(getAcceptedAccounts).toHaveBeenCalledWith(
+        PaymentProvider.TELEBIRR,
+      );
+    });
+
+    it('rejects a receipt paid to an account disabled 25 hours ago', async () => {
+      const { service, creditWallet } = createService({
+        depositAccounts: readerWithRetired(25).reader,
+      });
+
+      await expect(
+        service.createDeposit('user-1', {
+          provider: PaymentProvider.TELEBIRR,
+          amount: '10',
+          transactionRef: 'DGS1BJ2WJ3',
+          receiptParseStatus: TelebirrReceiptParseStatus.PARSED,
+          clientReceipt: validClientReceipt,
+        }),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(creditWallet).not.toHaveBeenCalled();
+    });
   });
 });

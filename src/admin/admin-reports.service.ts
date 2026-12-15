@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
   BingoClaimStatus,
@@ -15,12 +15,13 @@ import {
   WalletTransactionType,
   WithdrawStatus,
 } from '@prisma/client';
+import { DepositAccountsService } from '../deposit-accounts/deposit-accounts.service';
+import type { DepositAccountsReader } from '../deposit-accounts/deposit-accounts.types';
+import { EnvDepositAccountsReader } from '../deposit-accounts/env-deposit-accounts.reader';
+import { SINGLE_ACTIVE_ACCOUNT_PROVIDERS } from '../deposit-accounts/deposit-account.util';
 import { AdminExpensesService } from './admin-expenses.service';
 import { DateRangeQueryDto } from './dto/date-range-query.dto';
-import {
-  FinancialReportQueryDto,
-  type FinancialSettlementAccountKey,
-} from './dto/financial-report-query.dto';
+import { FinancialReportQueryDto } from './dto/financial-report-query.dto';
 import { splitPrizeAmount } from '../bingo-claims/prize-split.util';
 import { PrismaService } from '../prisma/prisma.service';
 import { centsToDecimal } from '../games/registration-payment.util';
@@ -58,16 +59,18 @@ type DailyFinancialTotals = {
 };
 
 type SettlementAccountDef = {
-  key: Exclude<FinancialSettlementAccountKey, 'all'>;
+  key: string;
   label: string;
   account: string;
   provider: PaymentProvider;
+  createdAt: Date | null;
+  deactivatedAt: Date | null;
 };
 
 type DepositWithSettlement = AmountRecord & {
   provider: PaymentProvider;
   matchedSettlementAccount: string | null;
-  settlementKey: Exclude<FinancialSettlementAccountKey, 'all'> | null;
+  settlementKey: string | null;
 };
 
 @Injectable()
@@ -76,6 +79,10 @@ export class AdminReportsService {
     private readonly prisma: PrismaService,
     private readonly adminExpensesService: AdminExpensesService,
     private readonly configService: ConfigService,
+    @Inject(DepositAccountsService)
+    private readonly depositAccounts: DepositAccountsReader = new EnvDepositAccountsReader(
+      configService,
+    ),
   ) {}
 
   async getOverview() {
@@ -183,9 +190,15 @@ export class AdminReportsService {
 
   async getFinancialReport(dateRangeQuery: FinancialReportQueryDto) {
     const dateRange = this.buildDateRange(dateRangeQuery);
-    const settlementFilter =
-      dateRangeQuery.settlementAccount ?? ('all' as const);
-    const settlementAccounts = this.getSettlementAccountCatalog();
+    const settlementAccounts = await this.getSettlementAccountCatalog();
+    const requestedSettlement = dateRangeQuery.settlementAccount ?? 'all';
+    // An unknown key (e.g. a legacy env key after accounts moved to the
+    // database) falls back to all deposits instead of an empty report.
+    const settlementFilter = settlementAccounts.some(
+      (account) => account.key === requestedSettlement,
+    )
+      ? requestedSettlement
+      : 'all';
 
     const [
       allDeposits,
@@ -300,7 +313,14 @@ export class AdminReportsService {
         .plus(totalWalletsLocked)
         .toString(),
       settlementAccount: settlementFilter,
-      settlementAccounts,
+      settlementAccounts: settlementAccounts.map(
+        ({ key, label, account, provider }) => ({
+          key,
+          label,
+          account,
+          provider,
+        }),
+      ),
       settlementBreakdown: this.buildSettlementBreakdown(
         allDeposits,
         settlementAccounts,
@@ -514,6 +534,8 @@ export class AdminReportsService {
           select: {
             gameSessionId: true,
             roundIndex: true,
+            // Each round plays its own rule; the slot name is round 1's rule.
+            gameRule: { select: { name: true } },
             prizeAmount: true,
             outcome: true,
             finalizedAt: true,
@@ -618,7 +640,7 @@ export class AdminReportsService {
           round.winners.map((winner) => ({
             gameId: session.id,
             gameCode: session.playCode,
-            gameName: session.gameSlot.name,
+            gameName: round.gameRule?.name ?? session.gameSlot.name,
             gameType: session.gameSlot.gameType,
             category: session.gameSlot.category,
             roundIndex: round.roundIndex,
@@ -745,7 +767,7 @@ export class AdminReportsService {
   private async findApprovedDeposits(dateRange: Prisma.DateTimeFilter) {
     const deposits = await this.findApprovedDepositsWithSettlement(
       dateRange,
-      this.getSettlementAccountCatalog(),
+      await this.getSettlementAccountCatalog(),
     );
     return deposits.map((deposit) => ({
       amount: deposit.amount,
@@ -794,56 +816,31 @@ export class AdminReportsService {
             deposit.provider,
             matchedSettlementAccount,
             settlementAccounts,
+            deposit.verifiedAt,
           ),
         };
       });
   }
 
-  private getSettlementAccountCatalog(): SettlementAccountDef[] {
-    const accounts: SettlementAccountDef[] = [];
-
-    const telebirr1 = (
-      this.configService.get<string>('TELEBIRR_SETTLEMENT_ACCOUNT') ?? ''
-    ).trim();
-    if (telebirr1) {
-      accounts.push({
-        key: 'telebirr_1',
+  /**
+   * Every receiving account, retired ones included, so historical deposits
+   * keep their attribution.
+   */
+  private async getSettlementAccountCatalog(): Promise<SettlementAccountDef[]> {
+    const accounts = await this.depositAccounts.getReportAccounts();
+    return accounts
+      .filter((account) => account.accountNumber.trim())
+      .map((account) => ({
+        key: account.key,
         label:
-          this.configService.get<string>('TELEBIRR_RECEIVER_NAME')?.trim() ||
-          'Telebirr 1',
-        account: telebirr1,
-        provider: PaymentProvider.TELEBIRR,
-      });
-    }
-
-    const telebirr2 = (
-      this.configService.get<string>('TELEBIRR_SETTLEMENT_ACCOUNT_2') ?? ''
-    ).trim();
-    if (telebirr2) {
-      accounts.push({
-        key: 'telebirr_2',
-        label:
-          this.configService.get<string>('TELEBIRR_RECEIVER_NAME_2')?.trim() ||
-          'Telebirr 2',
-        account: telebirr2,
-        provider: PaymentProvider.TELEBIRR,
-      });
-    }
-
-    const cbe = (
-      this.configService.get<string>('CBE_SETTLEMENT_ACCOUNT') ?? ''
-    ).trim();
-    if (cbe) {
-      accounts.push({
-        key: 'cbe',
-        label:
-          this.configService.get<string>('CBE_RECEIVER_NAME')?.trim() || 'CBE',
-        account: cbe,
-        provider: PaymentProvider.CBE,
-      });
-    }
-
-    return accounts;
+          account.label?.trim() ||
+          account.receiverName.trim() ||
+          account.provider,
+        account: account.accountNumber.trim(),
+        provider: account.provider,
+        createdAt: account.createdAt,
+        deactivatedAt: account.deactivatedAt,
+      }));
   }
 
   private buildSettlementBreakdown(
@@ -887,21 +884,12 @@ export class AdminReportsService {
     provider: PaymentProvider,
     matchedSettlementAccount: string | null,
     settlementAccounts: SettlementAccountDef[],
-  ): Exclude<FinancialSettlementAccountKey, 'all'> | null {
-    if (provider === PaymentProvider.CBE) {
-      return settlementAccounts.some((account) => account.key === 'cbe')
-        ? 'cbe'
-        : null;
-    }
-
-    if (provider !== PaymentProvider.TELEBIRR) {
-      return null;
-    }
-
-    const telebirrAccounts = settlementAccounts.filter(
-      (account) => account.provider === PaymentProvider.TELEBIRR,
+    occurredAt: Date,
+  ): string | null {
+    const providerAccounts = settlementAccounts.filter(
+      (account) => account.provider === provider,
     );
-    if (telebirrAccounts.length === 0) {
+    if (providerAccounts.length === 0) {
       return null;
     }
 
@@ -909,7 +897,7 @@ export class AdminReportsService {
       const matchedDigits = this.normalizeAccountDigits(
         matchedSettlementAccount,
       );
-      const found = telebirrAccounts.find(
+      const found = providerAccounts.find(
         (account) =>
           this.normalizeAccountDigits(account.account) === matchedDigits ||
           this.accountsMatchLoose(account.account, matchedSettlementAccount),
@@ -919,10 +907,27 @@ export class AdminReportsService {
       }
     }
 
-    // Legacy Telebirr rows without matchedSettlementAccount: only attribute
-    // when a single Telebirr settlement account is configured.
-    if (telebirrAccounts.length === 1) {
-      return telebirrAccounts[0].key;
+    // Rows without matchedSettlementAccount: attribute only when the account
+    // is unambiguous.
+    if (providerAccounts.length === 1) {
+      return providerAccounts[0].key;
+    }
+
+    // Banks have one active account at a time, so the account that was still
+    // active when the deposit was verified (the earliest-created one not yet
+    // deactivated) received it. Telebirr accounts run side by side: unknown.
+    if (SINGLE_ACTIVE_ACCOUNT_PROVIDERS.includes(provider)) {
+      const activeThen = providerAccounts
+        .filter(
+          (account) =>
+            !account.deactivatedAt || account.deactivatedAt > occurredAt,
+        )
+        .sort(
+          (left, right) =>
+            (left.createdAt?.getTime() ?? 0) -
+            (right.createdAt?.getTime() ?? 0),
+        );
+      return activeThen[0]?.key ?? null;
     }
 
     return null;

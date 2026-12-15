@@ -1,6 +1,12 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { PaymentProvider } from '@prisma/client';
+import { DepositAccountsService } from '../deposit-accounts/deposit-accounts.service';
+import type {
+  DepositAccountsReader,
+  ResolvedDepositAccount,
+} from '../deposit-accounts/deposit-accounts.types';
+import { EnvDepositAccountsReader } from '../deposit-accounts/env-deposit-accounts.reader';
 import { DEPOSIT_ERROR_MESSAGES } from '../deposits/deposit-verification.errors';
 import {
   logDepositVerificationEvent,
@@ -16,8 +22,12 @@ export class VerifyEtService {
   private readonly logger = new Logger(VerifyEtService.name);
 
   constructor(
-    private readonly configService: ConfigService,
+    configService: ConfigService,
     private readonly verifyEtClient: VerifyEtClient,
+    @Inject(DepositAccountsService)
+    private readonly depositAccounts: DepositAccountsReader = new EnvDepositAccountsReader(
+      configService,
+    ),
   ) {}
 
   async verifyDeposit(input: VerifyDepositInput): Promise<VerifyDepositResult> {
@@ -25,28 +35,33 @@ export class VerifyEtService {
       return this.pollExistingAndEvaluate(input, input.existingRequestId);
     }
 
-    if (input.provider === PaymentProvider.TELEBIRR) {
-      return this.verifyTelebirrDeposit(input);
+    // Active accounts first, then ones retired within the last 24 hours.
+    const accounts = (
+      await this.depositAccounts.getAcceptedAccounts(input.provider)
+    ).filter((account) => account.accountNumber);
+    if (accounts.length === 0) {
+      throw new Error(`${input.provider}_SETTLEMENT_ACCOUNT is not configured`);
     }
 
-    const requestBody = this.buildRequestBody(input);
+    if (input.provider === PaymentProvider.TELEBIRR || accounts.length > 1) {
+      return this.verifyAcrossSettlementAccounts(input, accounts);
+    }
+
+    const requestBody = this.buildRequestBody(input, accounts[0]);
     return this.submitAndEvaluate(input, requestBody);
   }
 
-  private async verifyTelebirrDeposit(
+  /** Tries each accepted account in order until Verify.ET matches one. */
+  private async verifyAcrossSettlementAccounts(
     input: VerifyDepositInput,
+    accounts: ResolvedDepositAccount[],
   ): Promise<VerifyDepositResult> {
-    const settlementAccounts = this.getTelebirrSettlementAccounts();
     let lastResult: VerifyDepositResult | undefined;
     const correlationId = input.correlationId ?? 'unspecified';
 
-    for (let index = 0; index < settlementAccounts.length; index += 1) {
-      const settlementAccount = settlementAccounts[index];
-      const requestBody = {
-        bank: VERIFY_ET_BANK_KEYS.TELEBIRR,
-        transactionNumber: input.reference,
-        settlementAccount,
-      };
+    for (let index = 0; index < accounts.length; index += 1) {
+      const settlementAccount = accounts[index].accountNumber;
+      const requestBody = this.buildRequestBody(input, accounts[index]);
       const result = await this.submitAndEvaluate(input, requestBody);
 
       logDepositVerificationEvent(this.logger, {
@@ -89,7 +104,7 @@ export class VerifyEtService {
         return result;
       }
 
-      const hasAlternateAccount = index < settlementAccounts.length - 1;
+      const hasAlternateAccount = index < accounts.length - 1;
       if (!result.settlementMatched && hasAlternateAccount) {
         continue;
       }
@@ -263,22 +278,28 @@ export class VerifyEtService {
     };
   }
 
-  private buildRequestBody(input: VerifyDepositInput): Record<string, string> {
+  private buildRequestBody(
+    input: VerifyDepositInput,
+    account: ResolvedDepositAccount,
+  ): Record<string, string> {
+    const settlementAccount = account.accountNumber.trim();
     switch (input.provider) {
       case PaymentProvider.TELEBIRR:
         return {
           bank: VERIFY_ET_BANK_KEYS.TELEBIRR,
           transactionNumber: input.reference,
-          settlementAccount: this.getRequiredConfig(
-            'TELEBIRR_SETTLEMENT_ACCOUNT',
-          ),
+          settlementAccount,
         };
       case PaymentProvider.CBE: {
-        const accountSuffix = this.getCbeAccountSuffix();
+        const accountSuffix = this.requireSuffix(
+          account,
+          8,
+          'CBE_ACCOUNT_SUFFIX must be configured as 8 digits for Verify.ET',
+        );
         return {
           bank: VERIFY_ET_BANK_KEYS.CBE,
           referenceNumber: input.reference,
-          settlementAccount: this.getRequiredConfig('CBE_SETTLEMENT_ACCOUNT'),
+          settlementAccount,
           accountSuffix,
           suffix: accountSuffix,
         };
@@ -287,14 +308,18 @@ export class VerifyEtService {
         return {
           bank: VERIFY_ET_BANK_KEYS.AWASH,
           referenceNumber: input.reference,
-          settlementAccount: this.getRequiredConfig('AWASH_SETTLEMENT_ACCOUNT'),
+          settlementAccount,
         };
       case PaymentProvider.BOA: {
-        const accountSuffix = this.getBoaAccountSuffix();
+        const accountSuffix = this.requireSuffix(
+          account,
+          5,
+          'BOA_ACCOUNT_SUFFIX must resolve to 5 digits for Verify.ET (set it explicitly or use a BOA_SETTLEMENT_ACCOUNT with at least 5 digits)',
+        );
         return {
           bank: VERIFY_ET_BANK_KEYS.BOA,
           referenceNumber: input.reference,
-          settlementAccount: this.getRequiredConfig('BOA_SETTLEMENT_ACCOUNT'),
+          settlementAccount,
           accountSuffix,
         };
       }
@@ -303,69 +328,16 @@ export class VerifyEtService {
     }
   }
 
-  private getTelebirrSettlementAccounts(): string[] {
-    const primary = this.getRequiredConfig('TELEBIRR_SETTLEMENT_ACCOUNT');
-    const secondary = this.configService
-      .get<string>('TELEBIRR_SETTLEMENT_ACCOUNT_2')
-      ?.trim();
-
-    if (secondary) {
-      return [primary, secondary];
+  private requireSuffix(
+    account: ResolvedDepositAccount,
+    length: number,
+    message: string,
+  ): string {
+    const suffix = account.accountSuffix ?? '';
+    if (suffix.length !== length) {
+      throw new Error(message);
     }
-
-    return [primary];
-  }
-
-  private getBoaAccountSuffix(): string {
-    const explicit = this.configService.get<string>('BOA_ACCOUNT_SUFFIX');
-    const explicitDigits = explicit?.replace(/\D/g, '') ?? '';
-    if (explicitDigits.length >= 5) {
-      return explicitDigits.slice(-5);
-    }
-
-    const settlementDigits = this.getRequiredConfig(
-      'BOA_SETTLEMENT_ACCOUNT',
-    ).replace(/\D/g, '');
-    const derivedSuffix = settlementDigits.slice(-5);
-    if (derivedSuffix.length === 5) {
-      return derivedSuffix;
-    }
-
-    throw new Error(
-      'BOA_ACCOUNT_SUFFIX must resolve to 5 digits for Verify.ET (set it explicitly or use a BOA_SETTLEMENT_ACCOUNT with at least 5 digits)',
-    );
-  }
-
-  private getCbeAccountSuffix(): string {
-    const explicit =
-      this.configService.get<string>('CBE_ACCOUNT_SUFFIX') ??
-      this.configService.get<string>('CBE_ACCOUNT_LAST8');
-
-    const explicitDigits = explicit?.replace(/\D/g, '') ?? '';
-    if (explicitDigits.length >= 8) {
-      return explicitDigits.slice(-8);
-    }
-
-    const settlementDigits = this.getRequiredConfig(
-      'CBE_SETTLEMENT_ACCOUNT',
-    ).replace(/\D/g, '');
-    const derivedSuffix = settlementDigits.slice(-8);
-    if (derivedSuffix.length === 8) {
-      return derivedSuffix;
-    }
-
-    throw new Error(
-      'CBE_ACCOUNT_SUFFIX must be configured as 8 digits for Verify.ET',
-    );
-  }
-
-  private getRequiredConfig(key: string): string {
-    const value = this.configService.get<string>(key);
-    if (!value?.trim()) {
-      throw new Error(`${key} is not configured`);
-    }
-
-    return value.trim();
+    return suffix;
   }
 
   private toOptionalString(value?: string | number): string | undefined {

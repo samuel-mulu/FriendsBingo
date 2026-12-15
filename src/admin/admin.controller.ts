@@ -78,6 +78,13 @@ import { LeaderboardService } from '../leaderboard/leaderboard.service';
 import { RegistrationCashbackConfigService } from '../registration-cashback/registration-cashback-config.service';
 import { UpdateRegistrationCashbackConfigDto } from '../registration-cashback/dto/update-registration-cashback-config.dto';
 import { DepositManualApprovalPinService } from '../deposit-manual-approval-pin/deposit-manual-approval-pin.service';
+import { DepositAccountsService } from '../deposit-accounts/deposit-accounts.service';
+import {
+  CreateDepositAccountDto,
+  ReorderDepositAccountsDto,
+  SetDepositAccountStatusDto,
+  UpdateDepositAccountDto,
+} from '../deposit-accounts/dto/deposit-account.dto';
 import { ChangeDepositManualApprovalPinDto } from '../deposit-manual-approval-pin/dto/change-deposit-manual-approval-pin.dto';
 
 @ApiTags('admin')
@@ -108,6 +115,7 @@ export class AdminController {
     private readonly leaderboardService: LeaderboardService,
     private readonly registrationCashbackConfigService: RegistrationCashbackConfigService,
     private readonly depositManualApprovalPinService: DepositManualApprovalPinService,
+    private readonly depositAccountsService: DepositAccountsService,
   ) {}
 
   @Post('change-password')
@@ -292,6 +300,70 @@ export class AdminController {
     @CurrentUser() user: AuthenticatedUser,
   ) {
     return this.depositManualApprovalPinService.changePin(dto, user.id);
+  }
+
+  @Get('deposit-accounts')
+  @ApiOperation({
+    summary: 'List deposit receiving accounts',
+    description:
+      'All accounts with status (ACTIVE / ACCEPTING / RETIRED), plus providers still served from env.',
+  })
+  getDepositAccounts() {
+    return this.depositAccountsService.listForAdmin();
+  }
+
+  @Post('deposit-accounts')
+  @ApiOperation({
+    summary: 'Add a deposit receiving account',
+    description:
+      'Requires the manual approval PIN. Adding an active bank account retires the current one (still accepted for 24 hours).',
+  })
+  createDepositAccount(
+    @Body() dto: CreateDepositAccountDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.depositAccountsService.create(dto, user.id);
+  }
+
+  // Declared before ':id' so 'reorder' is not parsed as an id.
+  @Patch('deposit-accounts/reorder')
+  @ApiOperation({
+    summary: 'Reorder a provider’s deposit receiving accounts',
+    description: 'Requires the manual approval PIN.',
+  })
+  reorderDepositAccounts(
+    @Body() dto: ReorderDepositAccountsDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.depositAccountsService.reorder(dto, user.id);
+  }
+
+  @Patch('deposit-accounts/:id')
+  @ApiOperation({
+    summary: 'Edit a deposit receiving account',
+    description:
+      'Requires the manual approval PIN. The account number cannot change; add a new account instead.',
+  })
+  updateDepositAccount(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() dto: UpdateDepositAccountDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.depositAccountsService.update(id, dto, user.id);
+  }
+
+  @Patch('deposit-accounts/:id/status')
+  @ApiOperation({
+    summary: 'Enable or disable a deposit receiving account',
+    description:
+      'Requires the manual approval PIN. A disabled account is still accepted for 24 hours.',
+  })
+  setDepositAccountStatus(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() dto: SetDepositAccountStatusDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.depositAccountsService.setStatus(id, dto, user.id);
   }
 
   @Post('deposit-config/telebirr/reset-fallback')

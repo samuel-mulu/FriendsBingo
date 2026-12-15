@@ -471,6 +471,31 @@ model DepositApprovalConfig {
   updatedById             String?
 }
 
+/// Accounts players pay deposits into. Shown to players while active; an
+/// inactive account is still accepted for verification for 24 hours after
+/// deactivatedAt. Never deleted: reports attribute history to these rows.
+/// accountNumber is immutable (a new number is a new row).
+model DepositReceivingAccount {
+  id                 String          @id @default(uuid())
+  provider           PaymentProvider
+  label              String?
+  accountNumber      String
+  receiverName       String
+  /// TELEBIRR: last 4 digits printed on receipts (derived from accountNumber when null).
+  receiverPhoneLast4 String?
+  /// CBE: 8 digits, BOA: 5 digits for Verify.ET (derived from accountNumber when null).
+  accountSuffix      String?
+  sortOrder          Int             @default(0)
+  isActive           Boolean         @default(true)
+  deactivatedAt      DateTime?
+  createdAt          DateTime        @default(now())
+  updatedAt          DateTime        @updatedAt
+  updatedById        String?
+
+  @@unique([provider, accountNumber])
+  @@index([provider, isActive, sortOrder])
+}
+
 model DepositCircuitBreakerFailure {
   id             String          @id @default(uuid())
   provider       PaymentProvider

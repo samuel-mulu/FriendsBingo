@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ConflictException,
+  Inject,
   Injectable,
   Logger,
   NotFoundException,
@@ -15,6 +16,12 @@ import {
   Prisma,
   WalletTransactionType,
 } from '@prisma/client';
+import { DepositAccountsService } from '../deposit-accounts/deposit-accounts.service';
+import type {
+  DepositAccountsReader,
+  ResolvedDepositAccount,
+} from '../deposit-accounts/deposit-accounts.types';
+import { EnvDepositAccountsReader } from '../deposit-accounts/env-deposit-accounts.reader';
 import { DepositApprovalConfigService } from '../deposit-approval-config/deposit-approval-config.service';
 import { DepositManualApprovalPinService } from '../deposit-manual-approval-pin/deposit-manual-approval-pin.service';
 import { TelebirrReceiptFetchService } from '../deposit-approval-config/telebirr-receipt-fetch.service';
@@ -100,6 +107,10 @@ export class DepositsService {
     private readonly userActionRateLimitService: UserActionRateLimitService = {
       assertWithinLimit: () => undefined,
     } as unknown as UserActionRateLimitService,
+    @Inject(DepositAccountsService)
+    private readonly depositAccounts: DepositAccountsReader = new EnvDepositAccountsReader(
+      configService,
+    ),
   ) {}
 
   async createDeposit(userId: string, createDepositDto: CreateDepositDto) {
@@ -879,10 +890,11 @@ export class DepositsService {
     correlationId: string;
   }) {
     const expiresAt = new Date(Date.now() + VERIFICATION_ATTEMPT_TTL_MS);
-    const idempotencyKeyFingerprint = this.buildAttemptIdempotencyFingerprint(
-      params.provider,
-      params.transactionRef,
-    );
+    const idempotencyKeyFingerprint =
+      await this.buildAttemptIdempotencyFingerprint(
+        params.provider,
+        params.transactionRef,
+      );
 
     try {
       return await this.prisma.depositVerificationAttempt.create({
@@ -919,16 +931,15 @@ export class DepositsService {
     }
   }
 
-  private buildAttemptIdempotencyFingerprint(
+  private async buildAttemptIdempotencyFingerprint(
     provider: PaymentProvider,
     transactionRef: string,
-  ): string {
+  ): Promise<string> {
     const settlementAccount =
-      provider === PaymentProvider.TELEBIRR
-        ? (this.configService.get<string>('TELEBIRR_SETTLEMENT_ACCOUNT') ?? '')
-        : provider === PaymentProvider.CBE
-          ? (this.configService.get<string>('CBE_SETTLEMENT_ACCOUNT') ?? '')
-          : '';
+      provider === PaymentProvider.TELEBIRR || provider === PaymentProvider.CBE
+        ? ((await this.depositAccounts.getDisplayAccounts(provider))[0]
+            ?.accountNumber ?? '')
+        : '';
     const body: Record<string, string> =
       provider === PaymentProvider.TELEBIRR
         ? {
@@ -1173,12 +1184,16 @@ export class DepositsService {
       }
     }
 
+    // Accepted accounts: active ones plus any retired in the last 24 hours.
+    const telebirrAccounts = (
+      await this.depositAccounts.getAcceptedAccounts(PaymentProvider.TELEBIRR)
+    ).map(toTelebirrAccountView);
     const validation = validateTelebirrLocalReceipt({
       transactionRef: params.transactionRef,
       amount: params.amount,
       receiptParseStatus,
       clientReceipt,
-      telebirrAccounts: this.getTelebirrAccounts(),
+      telebirrAccounts,
     });
 
     logDepositVerificationEvent(this.logger, {
@@ -1296,8 +1311,20 @@ export class DepositsService {
     const approvalConfigByProvider = new Map(
       providerApprovalConfigs.map((entry) => [entry.key, entry]),
     );
-    const telebirrAccounts = this.getTelebirrAccounts();
-    const primaryTelebirrAccount = telebirrAccounts[0];
+    const [telebirrRows, cbeRows, awashRows, boaRows] = await Promise.all(
+      [
+        PaymentProvider.TELEBIRR,
+        PaymentProvider.CBE,
+        PaymentProvider.AWASH,
+        PaymentProvider.BOA,
+      ].map((provider) => this.depositAccounts.getDisplayAccounts(provider)),
+    );
+    const telebirrAccounts = telebirrRows.map(toTelebirrAccountView);
+    const primaryTelebirrAccount = telebirrAccounts[0] ?? {
+      settlementAccount: '',
+      receiverName: '',
+      receiverPhoneLast4: '',
+    };
     const telebirrProviderName =
       this.configService.get<string>('TELEBIRR_PROVIDER_NAME') ?? 'Telebirr';
 
@@ -1332,22 +1359,16 @@ export class DepositsService {
 
     const settlementAccounts: Record<PaymentProvider, string> = {
       [PaymentProvider.TELEBIRR]: primaryTelebirrAccount.settlementAccount,
-      [PaymentProvider.CBE]:
-        this.configService.get<string>('CBE_SETTLEMENT_ACCOUNT') ?? '',
-      [PaymentProvider.AWASH]:
-        this.configService.get<string>('AWASH_SETTLEMENT_ACCOUNT') ?? '',
-      [PaymentProvider.BOA]:
-        this.configService.get<string>('BOA_SETTLEMENT_ACCOUNT') ?? '',
+      [PaymentProvider.CBE]: cbeRows[0]?.accountNumber ?? '',
+      [PaymentProvider.AWASH]: awashRows[0]?.accountNumber ?? '',
+      [PaymentProvider.BOA]: boaRows[0]?.accountNumber ?? '',
     };
 
     const receiverNames: Record<PaymentProvider, string> = {
       [PaymentProvider.TELEBIRR]: primaryTelebirrAccount.receiverName,
-      [PaymentProvider.CBE]:
-        this.configService.get<string>('CBE_RECEIVER_NAME') ?? '',
-      [PaymentProvider.AWASH]:
-        this.configService.get<string>('AWASH_RECEIVER_NAME') ?? '',
-      [PaymentProvider.BOA]:
-        this.configService.get<string>('BOA_RECEIVER_NAME') ?? '',
+      [PaymentProvider.CBE]: cbeRows[0]?.receiverName ?? '',
+      [PaymentProvider.AWASH]: awashRows[0]?.receiverName ?? '',
+      [PaymentProvider.BOA]: boaRows[0]?.receiverName ?? '',
     };
 
     return {
@@ -2092,50 +2113,6 @@ export class DepositsService {
     );
   }
 
-  private normalizeDigits(value: string): string {
-    return value.replace(/\D/g, '');
-  }
-
-  private getTelebirrAccounts(): Array<{
-    settlementAccount: string;
-    receiverName: string;
-    receiverPhoneLast4: string;
-  }> {
-    const primaryPhone =
-      this.configService.get<string>('TELEBIRR_RECEIVER_PHONE') ?? '';
-    const primary = {
-      settlementAccount:
-        this.configService.get<string>('TELEBIRR_SETTLEMENT_ACCOUNT') ??
-        primaryPhone,
-      receiverName:
-        this.configService.get<string>('TELEBIRR_RECEIVER_NAME') ?? '',
-      receiverPhoneLast4:
-        this.configService.get<string>('TELEBIRR_RECEIVER_PHONE_LAST4') ??
-        this.normalizeDigits(primaryPhone).slice(-4),
-    };
-
-    const secondarySettlement = this.configService
-      .get<string>('TELEBIRR_SETTLEMENT_ACCOUNT_2')
-      ?.trim();
-    if (!secondarySettlement) {
-      return [primary];
-    }
-
-    const secondaryPhone =
-      this.configService.get<string>('TELEBIRR_RECEIVER_PHONE_2') ??
-      secondarySettlement;
-    const secondary = {
-      settlementAccount: secondarySettlement,
-      receiverName:
-        this.configService.get<string>('TELEBIRR_RECEIVER_NAME_2') ?? '',
-      receiverPhoneLast4:
-        this.configService.get<string>('TELEBIRR_RECEIVER_PHONE_LAST4_2') ??
-        this.normalizeDigits(secondaryPhone).slice(-4),
-    };
-
-    return [primary, secondary];
-  }
-
   async reportTelebirrLookupFailure(
     userId: string,
     dto: ReportTelebirrLookupFailureDto,
@@ -2153,4 +2130,17 @@ export class DepositsService {
         : null,
     };
   }
+}
+
+/** The Telebirr account shape the deposit config and local validator use. */
+function toTelebirrAccountView(account: ResolvedDepositAccount): {
+  settlementAccount: string;
+  receiverName: string;
+  receiverPhoneLast4: string;
+} {
+  return {
+    settlementAccount: account.accountNumber,
+    receiverName: account.receiverName,
+    receiverPhoneLast4: account.receiverPhoneLast4,
+  };
 }

@@ -1,25 +1,21 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
-import { IsIn, IsOptional } from 'class-validator';
+import { IsOptional, Matches } from 'class-validator';
 import { DateRangeQueryDto } from './date-range-query.dto';
 
-export const FINANCIAL_SETTLEMENT_ACCOUNT_KEYS = [
-  'all',
-  'telebirr_1',
-  'telebirr_2',
-  'cbe',
-] as const;
-
-export type FinancialSettlementAccountKey =
-  (typeof FINANCIAL_SETTLEMENT_ACCOUNT_KEYS)[number];
+/**
+ * 'all', or a key from the report's settlementAccounts: a receiving-account id,
+ * or a legacy env key (telebirr_1, telebirr_2, cbe…) while a provider has no
+ * database accounts.
+ */
+export type FinancialSettlementAccountKey = string;
 
 export class FinancialReportQueryDto extends DateRangeQueryDto {
   @ApiPropertyOptional({
-    enum: FINANCIAL_SETTLEMENT_ACCOUNT_KEYS,
     default: 'all',
     description:
-      'Filter deposits by receiving settlement account (Telebirr 1/2 or CBE)',
+      "Filter deposits by receiving account: 'all' or a key from settlementAccounts",
   })
   @IsOptional()
-  @IsIn(FINANCIAL_SETTLEMENT_ACCOUNT_KEYS)
+  @Matches(/^[A-Za-z0-9_-]{1,64}$/)
   settlementAccount?: FinancialSettlementAccountKey;
 }

@@ -204,4 +204,39 @@ describe('AdminReportsService.getGamesReport winning ball', () => {
       ]),
     );
   });
+
+  it("names each chain round by the rule it played, not the slot's round-1 name", async () => {
+    const { service, prisma } = createService();
+    const rounds = (await prisma.gameSessionRoundResult.findMany()) as Array<{
+      gameRule?: { name: string } | null;
+    }>;
+    rounds[0].gameRule = { name: '4 Lines' };
+    rounds[1].gameRule = { name: 'Full House' };
+    prisma.gameSessionRoundResult.findMany.mockResolvedValue(rounds);
+
+    const report = await service.getGamesReport({});
+
+    const chain = report.winners.filter((w) => w.gameId === 'chain-1');
+    expect(chain.map((w) => [w.roundIndex, w.gameName])).toEqual([
+      [1, '4 Lines'],
+      [2, 'Full House'],
+    ]);
+    expect(
+      prisma.gameSessionRoundResult.findMany.mock.calls.at(-1)?.[0].select
+        .gameRule,
+    ).toEqual({ select: { name: true } });
+    // Normal games keep the slot name.
+    expect(report.winners.find((w) => w.gameId === 'normal-1')?.gameName).toBe(
+      '3 Lines',
+    );
+  });
+
+  it('falls back to the slot name when a chain round has no recorded rule', async () => {
+    const { service } = createService();
+
+    const report = await service.getGamesReport({});
+
+    const chain = report.winners.filter((w) => w.gameId === 'chain-1');
+    expect(chain.map((w) => w.gameName)).toEqual(['Chain', 'Chain']);
+  });
 });
