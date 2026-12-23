@@ -18,6 +18,7 @@
     "seed:timing": "node dist/seed/seed-timing.cli.js",
     "seed:cartelas": "node dist/cartelas/seed-cartelas.js",
     "seed:admins": "node dist/seed/seed-admins.cli.js",
+    "seed:admin-3": "node dist/seed/seed-admin-3.cli.js",
     "seed:deposit-accounts": "node dist/seed/seed-deposit-accounts.cli.js",
     "seed:demo-players": "tsx scripts/seed-demo-players.ts",
     "seed:production": "node dist/seed/production-seed.js",
