@@ -109,6 +109,12 @@ enum WithdrawStatus {
   REFUNDED
 }
 
+enum WithdrawalApprovalSource {
+  MANUAL
+  LOCAL
+  AUTOMATIC
+}
+
 enum PaymentProvider {
   CBE
   TELEBIRR
@@ -205,8 +211,10 @@ model User {
 
   wallet       Wallet?
   deposits                    Deposit[]
+  depositsApproved            Deposit[]    @relation("DepositApprovedBy")
   depositVerificationAttempts DepositVerificationAttempt[]
   withdrawals                 Withdrawal[]
+  withdrawalsApproved         Withdrawal[] @relation("WithdrawalApprovedBy")
   transactions                WalletTransaction[]
 
   gameCartelas            GameCartela[]
@@ -218,6 +226,7 @@ model User {
   gameTimingConfigUpdates GameTimingConfig[]
   appDisplayConfigUpdates AppDisplayConfig[]
   appSupportConfigUpdates AppSupportConfig[]
+  appVersionConfigUpdates AppVersionConfig[]
   notificationConfigUpdates NotificationConfig[]
   depositManualApprovalPinConfigUpdates DepositManualApprovalPinConfig[]
   refreshTokens           RefreshToken[]
@@ -443,7 +452,13 @@ model Deposit {
   verifiedAmount        Decimal? @db.Decimal(12, 2)
   verifiedReceiverName  String?
 
+  /// Who approved the credit. Null while the deposit is still pending.
+  /// verifiedAt is the approval time.
+  approvalSource WithdrawalApprovalSource?
+  approvedById   String?
+
   user User @relation(fields: [userId], references: [id])
+  approvedBy User? @relation("DepositApprovedBy", fields: [approvedById], references: [id], onDelete: SetNull)
 
   createdAt  DateTime  @default(now())
   verifiedAt DateTime?
@@ -456,6 +471,8 @@ model Deposit {
   @@index([status])
   @@index([createdAt])
   @@index([walletTransactionId])
+  @@index([approvalSource])
+  @@index([approvedById])
 }
 
 model DepositApprovalConfig {
@@ -572,7 +589,13 @@ model Withdrawal {
   adminNote String?
   walletTransactionId String?
 
+  /// How the payout was approved. Null while the request is still pending.
+  approvalSource WithdrawalApprovalSource?
+  approvedById   String?
+  approvedAt     DateTime?
+
   user User @relation(fields: [userId], references: [id])
+  approvedBy User? @relation("WithdrawalApprovedBy", fields: [approvedById], references: [id], onDelete: SetNull)
 
   createdAt DateTime  @default(now())
   updatedAt DateTime  @updatedAt
@@ -583,6 +606,9 @@ model Withdrawal {
   @@index([status])
   @@index([createdAt])
   @@index([walletTransactionId])
+  @@index([approvalSource])
+  @@index([approvedById])
+  @@index([approvedAt])
 }
 
 model GameRule {
@@ -1009,6 +1035,16 @@ model AppSupportConfig {
   telegramUsername  String
   termsBody         String
   updatedById       String?
+
+  updatedBy User? @relation(fields: [updatedById], references: [id])
+
+  updatedAt DateTime @updatedAt
+}
+
+model AppVersionConfig {
+  id           String  @id @default("default")
+  releaseNotes String  @default("")
+  updatedById  String?
 
   updatedBy User? @relation(fields: [updatedById], references: [id])
 

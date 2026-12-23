@@ -224,7 +224,7 @@ describe('AdminReportsService.getGamesReport winning ball', () => {
     expect(
       prisma.gameSessionRoundResult.findMany.mock.calls.at(-1)?.[0].select
         .gameRule,
-    ).toEqual({ select: { name: true } });
+    ).toEqual({ select: { name: true, key: true } });
     // Normal games keep the slot name.
     expect(report.winners.find((w) => w.gameId === 'normal-1')?.gameName).toBe(
       '3 Lines',
